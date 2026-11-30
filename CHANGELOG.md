@@ -2,6 +2,11 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.20.16] - 2026-11-30
+
+- Update the browser E2E post-logout landing check to match the current
+  `.or-hero` layout and heading markup so `v0.20.16` publishes cleanly.
+
 ## [0.20.15] - 2026-11-30
 
 - Fix `gofmt` formatting in `pkg/server/server.go` and update the browser E2E
