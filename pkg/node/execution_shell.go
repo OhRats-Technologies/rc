@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 
+	"github.com/OhRats-Technologies/rc/pkg/platform"
 	"github.com/OhRats-Technologies/rc/pkg/protocol"
 )
 
@@ -92,5 +93,6 @@ func buildCommand(spec ProcessSpec) (*exec.Cmd, error) {
 		}
 	}
 
+	platform.ConfigureBackgroundCommand(cmd)
 	return cmd, nil
 }

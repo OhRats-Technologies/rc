@@ -22,8 +22,12 @@ func runRun(ctx context.Context, args []string) error {
 	componentDir := fs.String("component-dir", "", "Override component directory")
 	once := fs.Bool("once", false, "Send one heartbeat and exit")
 	interval := fs.Duration("interval", 30*time.Second, "Heartbeat interval")
+	background := fs.Bool("background", false, "Detach console window when running as a background service")
 	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
 		return err
+	}
+	if *background {
+		platform.DetachConsole()
 	}
 	if *interval < time.Second {
 		return fmt.Errorf("heartbeat interval must be at least 1s")

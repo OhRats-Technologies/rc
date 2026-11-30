@@ -80,16 +80,7 @@ WantedBy=default.target
 		_ = exec.Command("launchctl", "bootout", target, path).Run()
 		return exec.Command("launchctl", "bootstrap", target, path).Run()
 	case "windows":
-		if _, err := exec.LookPath("schtasks.exe"); err != nil {
-			return errors.New("schtasks.exe is unavailable")
-		}
-		command := strings.Join(append([]string{executable}, args...), " ")
-		_ = exec.Command("schtasks.exe", "/Delete", "/F", "/TN", windowsTaskName).Run()
-		create := exec.Command("schtasks.exe", "/Create", "/F", "/SC", "ONLOGON", "/TN", windowsTaskName, "/TR", command)
-		if err := create.Run(); err != nil {
-			return err
-		}
-		return exec.Command("schtasks.exe", "/Run", "/TN", windowsTaskName).Run()
+		return installWindowsService(executable, args, stateDir)
 	default:
 		return errors.New("background service is not supported on this platform")
 	}

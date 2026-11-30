@@ -58,11 +58,7 @@ func ServiceStatus(ctx context.Context) (installed bool, running bool, detail st
 		}
 		return true, true, "loaded"
 	case "windows":
-		if _, err := exec.LookPath("schtasks.exe"); err != nil {
-			return false, false, "schtasks unavailable"
-		}
-		err := exec.CommandContext(ctx, "schtasks.exe", "/Query", "/TN", windowsTaskName).Run()
-		return err == nil, false, "scheduled task queried"
+		return windowsServiceStatus(ctx)
 	default:
 		return false, false, "unsupported platform"
 	}
@@ -83,10 +79,7 @@ func ServiceRestart(ctx context.Context) error {
 		target := "gui/" + strconv.Itoa(os.Getuid()) + "/" + macOSServiceName
 		return exec.CommandContext(ctx, "launchctl", "kickstart", "-k", target).Run()
 	case "windows":
-		if _, err := exec.LookPath("schtasks.exe"); err != nil {
-			return nil
-		}
-		return exec.CommandContext(ctx, "schtasks.exe", "/End", "/TN", windowsTaskName).Run()
+		return windowsServiceRestart(ctx)
 	default:
 		return nil
 	}

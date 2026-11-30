@@ -2,6 +2,20 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.20.14] - 2026-11-30
+
+- Register the Windows background service using a Task Scheduler 1.2 XML
+  definition bound to the current user's SID so non-administrators can install
+  it, paths with spaces are quoted properly, battery operation is permitted,
+  the 72-hour execution timeout is removed (`PT0S`), and failures restart
+  automatically.
+- Detach the console window (`--background` / `FreeConsole`) and hide child
+  process console windows (`HideWindow`) when running as a Windows background
+  service.
+- Fix Windows `rc service start` / `ServiceRestart` to run the scheduled task
+  after ending it, and fix `rc service status` to parse localized CSV task
+  states with a `node.lock` fallback.
+
 ## [0.20.13] - 2026-11-24
 
 - Replace mutable device online booleans with derived `DevicePresence`
