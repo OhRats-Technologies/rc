@@ -207,7 +207,7 @@ jobs:
 
   macos-runtime:
     needs: changes
-    if: ${{ !inputs.windows_only }}
+    if: ${{ !inputs.windows_only && (vars.RC_MACOS_RUNTIME_ENABLED == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7

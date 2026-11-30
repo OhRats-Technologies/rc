@@ -42,10 +42,6 @@ jobs:
             os: darwin
             arch: arm64
             cross: ""
-          - runner: macos-15
-            os: darwin
-            arch: amd64
-            cross: ""
           - runner: windows-latest
             os: windows
             arch: amd64
@@ -89,13 +85,12 @@ jobs:
           GOARCH: ${{ matrix.arch }}
           CC: ${{ matrix.cross && format('{0}-gcc', matrix.cross) || 'gcc' }}
         run: go build -trimpath -buildvcs=false -o dist/package/rc ./cmd/rc
-      - name: Build RC on macOS
+      - name: Build RC on macOS (arm64 and amd64)
         if: runner.os == 'macOS'
-        env:
-          CGO_ENABLED: "1"
-          GOOS: ${{ matrix.os }}
-          GOARCH: ${{ matrix.arch }}
-        run: go build -trimpath -buildvcs=false -o dist/package/rc ./cmd/rc
+        run: |
+          mkdir -p dist/package dist/package-amd64
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -buildvcs=false -o dist/package/rc ./cmd/rc
+          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -trimpath -buildvcs=false -o dist/package-amd64/rc ./cmd/rc
       - name: Build RC on Windows
         if: runner.os == 'Windows'
         env:
@@ -117,7 +112,7 @@ jobs:
           fi
           suffix=""
           test "$OS" != windows || suffix=.exe
-          "./dist/package/rc$suffix" version | grep -F "$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' pkg/version/version.go)"
+          "./dist/package/rc$suffix" version | grep -F "$(sed -n 's/^var Version = "\([^"]*\)"/\1/p' pkg/version/version.go)"
       - name: Package RC
         shell: bash
         env:
@@ -128,9 +123,20 @@ jobs:
           test "$OS" != windows || suffix=.exe
           test "$OS" = windows || chmod 0755 dist/package/rc
           tar -C dist/package -czf "dist/rc-$OS-$ARCH.tar.gz" "rc$suffix"
+          if [ "$OS" = darwin ]; then
+            chmod 0755 dist/package-amd64/rc
+            tar -C dist/package-amd64 -czf "dist/rc-darwin-amd64.tar.gz" rc
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: rc-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/rc-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'darwin'
+        with:
+          name: rc-darwin-amd64
+          path: dist/rc-darwin-amd64.tar.gz
           if-no-files-found: error
           retention-days: 7

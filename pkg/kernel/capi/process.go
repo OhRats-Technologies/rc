@@ -172,25 +172,43 @@ func processGroupSpawn(ctx unsafe.Pointer, args *C.wasmtime_component_val_t, nar
 	}
 	command.Env = processEnvironment(recordField(request, "environment"))
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stdin, err := command.StdinPipe()
+	stdinR, stdin, err := os.Pipe()
 	if err != nil {
 		setStringResult(results, false, err.Error())
 		return
 	}
-	stdout, err := command.StdoutPipe()
+	stdout, stdoutW, err := os.Pipe()
 	if err != nil {
+		_ = stdinR.Close()
+		_ = stdin.Close()
 		setStringResult(results, false, err.Error())
 		return
 	}
-	stderr, err := command.StderrPipe()
+	stderr, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdinR.Close()
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stdoutW.Close()
 		setStringResult(results, false, err.Error())
 		return
 	}
+	command.Stdin = stdinR
+	command.Stdout = stdoutW
+	command.Stderr = stderrW
 	if err := command.Start(); err != nil {
+		_ = stdinR.Close()
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stdoutW.Close()
+		_ = stderr.Close()
+		_ = stderrW.Close()
 		setStringResult(results, false, err.Error())
 		return
 	}
+	_ = stdinR.Close()
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
 	group.mu.Lock()
 	group.cmd = command
 	group.stdin = stdin

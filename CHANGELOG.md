@@ -2,6 +2,15 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.20.17] - 2026-11-30
+
+- Replace `StdoutPipe`/`StderrPipe` with `os.Pipe()` in `pkg/kernel/capi/process.go`
+  so `command.Wait()` never closes stdout/stderr before readers drain output,
+  fixing the `TestComponentHostExecutionRuntime` race.
+- Gate the duplicate `macos-runtime` CI job behind `RC_MACOS_RUNTIME_ENABLED`
+  and build both `darwin/arm64` and `darwin/amd64` release assets on a single
+  `macos-15` runner to cut GitHub macOS queue wait times.
+
 ## [0.20.16] - 2026-11-30
 
 - Update the browser E2E post-logout landing check to match the current
