@@ -2,6 +2,12 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.20.15] - 2026-11-30
+
+- Fix `gofmt` formatting in `pkg/server/server.go` and update the browser E2E
+  MCP revocation check to match the current `No MCP clients connected` heading
+  so `v0.20.15` publishes cleanly through CI.
+
 ## [0.20.14] - 2026-11-30
 
 - Register the Windows background service using a Task Scheduler 1.2 XML

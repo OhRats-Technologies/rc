@@ -115,7 +115,7 @@ func renderPublic(document string, options Options) string {
 	document = strings.ReplaceAll(document, "__ASSET_VERSION__", html.EscapeString(options.Version))
 	document = strings.ReplaceAll(document, `<link rel="icon" type="image/svg+xml" href="https://assets.ohrats.party/assets/logo.092a1cece4d0.svg"/>`, `<link rel="icon" type="image/svg+xml" href="`+iconURL+`"/>`)
 	document = strings.ReplaceAll(document, `<img src="https://assets.ohrats.party/assets/logo.092a1cece4d0.svg" alt="OhRats" class="logo-image"/>`, `<img src="`+iconURL+`" alt="RC" class="logo-image"/>`)
-	document = strings.ReplaceAll(document, "https://assets.ohrats.party/assets/ohrats.abf84a1e6ae1.css", "https://assets.ohrats.party/v1/ohrats.css")
+	document = strings.ReplaceAll(document, "https://assets.ohrats.party/v1/ohrats.css", "https://assets.ohrats.party/v1/ohrats.css")
 	document = strings.ReplaceAll(document, "https://assets.ohrats.party/assets/states.8d99d4b0e704.css", "https://assets.ohrats.party/v1/states.css")
 	document = strings.ReplaceAll(document, "https://assets.ohrats.party/assets/copy.e4c6bbb26b56.css", "https://assets.ohrats.party/v1/copy.css")
 	document = strings.ReplaceAll(document, "https://assets.ohrats.party/assets/theme.b6e0fe408633.js", "https://assets.ohrats.party/v1/theme.js")

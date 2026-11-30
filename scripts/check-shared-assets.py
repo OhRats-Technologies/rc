@@ -3,7 +3,7 @@
 
 Shared visual primitives live in the `ui` repository and are served from
 https://assets.ohrats.party/assets/ under content-fingerprinted names such as
-`ohrats.abf84a1e6ae1.css`. When `ui` changes, RC must be updated to the new
+`states.8d99d4b0e704.css`. When `ui` changes, RC must be updated to the new
 fingerprints. This check:
 
 1. finds every fingerprinted shared-asset reference tracked in the repository,

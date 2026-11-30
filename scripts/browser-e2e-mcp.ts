@@ -154,7 +154,7 @@ export async function exerciseMCPConnection(options: MCPFlowOptions) {
     await navigate(`${base}/integrations/mcp`);
     await waitFor(`document.querySelector('[data-mcp-revoke]') !== null`, 15_000, "MCP grant page");
     await evaluate(`(()=>{document.querySelector('[data-mcp-revoke]').click();return true})()`);
-    await waitFor(`document.querySelector('[data-mcp-revoke]') === null && document.body.innerText.includes('No MCP clients are connected')`, 20_000, "MCP grant revocation");
+    await waitFor(`document.querySelector('[data-mcp-revoke]') === null && document.body.innerText.includes('No MCP clients connected')`, 20_000, "MCP grant revocation");
     const rejected = await fetch(`${base}/mcp`, {
       method: "POST",
       headers: { Authorization: `Bearer ${tokens.access_token}`, "Content-Type": "application/json" },

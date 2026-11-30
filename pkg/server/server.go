@@ -36,13 +36,13 @@ type Config struct {
 }
 
 type Server struct {
-	cfg       Config
-	httpSrv   *http.Server
-	registry  *DeviceRegistry
-	events    *EventHub
-	mcp       *McpHandler
-	auth      *authstore.Store
-	nodes     *NodeHub
+	cfg        Config
+	httpSrv    *http.Server
+	registry   *DeviceRegistry
+	events     *EventHub
+	mcp        *McpHandler
+	auth       *authstore.Store
+	nodes      *NodeHub
 	control    *controlHub
 	processes  *processHub
 	assetVer   string
