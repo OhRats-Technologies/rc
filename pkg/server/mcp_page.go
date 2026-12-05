@@ -25,7 +25,7 @@ func (s *Server) handleMCPPage(w http.ResponseWriter, req *http.Request) {
 		var payload protocol.McpGrantPayload
 		_ = json.Unmarshal([]byte(grant.Grant), &payload)
 		expiry := "No expiry"
-		if !grant.ExpiresAt.IsZero() {
+		if grant.ExpiresAt.UnixMilli() > 0 {
 			expiry = "Expires " + grant.ExpiresAt.UTC().Format("Jan 2, 2006")
 		}
 		var chips strings.Builder

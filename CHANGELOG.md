@@ -2,6 +2,14 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.20.18] - 2026-12-04
+
+- Advertise both `mcp:observe` and `mcp:terminal` in the MCP/OAuth 401
+  `WWW-Authenticate` challenge so clients that echo the challenge scope (such as
+  Claude) are offered Terminal on the consent page. Terminal remains opt-in and
+  still requires a fresh passkey ceremony and Owner authority.
+- Show "No expiry" instead of "Expires Jan 1, 1970" for until-revoked MCP grants.
+
 ## [0.20.17] - 2026-11-30
 
 - Replace `StdoutPipe`/`StderrPipe` with `os.Pipe()` in `pkg/kernel/capi/process.go`

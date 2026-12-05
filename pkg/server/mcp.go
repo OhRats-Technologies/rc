@@ -111,7 +111,9 @@ func (h *McpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	grant := oauthGrantFromRequest(r)
 	if grant == nil {
-		h.writeAuthError(w, r, authstore.OAuthScopeObserve, false)
+		// Advertise both scopes so clients that echo the challenge scope can
+		// offer Terminal on the consent page; it stays opt-in there.
+		h.writeAuthError(w, r, authstore.OAuthScopeObserve+" "+authstore.OAuthScopeTerminal, false)
 		return
 	}
 	if !h.grantUsable(grant) {

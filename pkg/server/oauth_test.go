@@ -107,7 +107,7 @@ func TestOAuthAuthorizationCodeFlow(t *testing.T) {
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("mcp without token = %d: %s", res.StatusCode, payload)
 	}
-	wantChallenge := `Bearer resource_metadata="https://rc.example.test/.well-known/oauth-protected-resource", scope="mcp:observe"`
+	wantChallenge := `Bearer resource_metadata="https://rc.example.test/.well-known/oauth-protected-resource", scope="mcp:observe mcp:terminal"`
 	if got := res.Header.Get("WWW-Authenticate"); got != wantChallenge {
 		t.Fatalf("WWW-Authenticate = %q, want %q", got, wantChallenge)
 	}

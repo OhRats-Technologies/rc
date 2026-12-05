@@ -73,12 +73,12 @@ func (s *Server) requireOAuth(next http.Handler) http.Handler {
 		}
 		token, ok := bearerToken(req)
 		if !ok {
-			s.writeOAuthChallenge(w, req, authstore.OAuthScopeObserve, false)
+			s.writeOAuthChallenge(w, req, authstore.OAuthScopeObserve+" "+authstore.OAuthScopeTerminal, false)
 			return
 		}
 		grant, err := s.auth.LookupOAuthAccess(token, s.mcpResource(req))
 		if err != nil {
-			s.writeOAuthChallenge(w, req, authstore.OAuthScopeObserve, false)
+			s.writeOAuthChallenge(w, req, authstore.OAuthScopeObserve+" "+authstore.OAuthScopeTerminal, false)
 			return
 		}
 		next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), oauthGrantContextKey{}, grant)))
