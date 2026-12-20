@@ -7,7 +7,7 @@ if [ "$(id -u)" = "0" ]; then
   chmod 0700 /data
   find /data -maxdepth 1 -type f \( -name 'rc.db*' -o -name 'rc-v2.sqlite3*' \) \
     -exec chmod 0600 {} +
-  exec gosu rc:rc "$@"
+  exec setpriv --reuid=10001 --regid=10001 --clear-groups -- "$@"
 fi
 
 exec "$@"

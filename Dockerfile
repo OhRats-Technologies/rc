@@ -28,7 +28,7 @@ RUN CGO_ENABLED=1 go build -trimpath -o /out/rc-server ./cmd/rc-server \
 FROM debian:bookworm-slim
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl gosu procps tini \
+      ca-certificates curl procps tini \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 10001 rc \
  && useradd --uid 10001 --gid 10001 --home-dir /home/rc --create-home --shell /bin/sh rc \
