@@ -2,6 +2,15 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.20.20] - 2026-12-27
+
+- Fix the `browser-e2e` terminal stylesheet check in
+  `scripts/browser-e2e-terminal.ts` to validate xterm's computed CSS reset
+  (`position: absolute`, `opacity: 0`, zero padding/border, and cell-bounded
+  dimensions) instead of racing xterm.js `_syncTextArea()` for `0x0`.
+- Build only the 5 components used by `scripts/browser-e2e.ts` in the CI
+  `browser-e2e` job instead of all monorepo components to speed up CI.
+
 ## [0.20.19] - 2026-12-27
 
 - Add phone-approved QR sign-in (`/login`) with a pure Go zero-dependency QR

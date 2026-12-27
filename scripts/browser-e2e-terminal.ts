@@ -10,12 +10,23 @@ type TerminalLayout = {
   screenH: number;
   helperW: number;
   helperH: number;
+  helperPosition: string;
+  helperOpacity: string;
+  helperPadding: string;
+  helperBorder: string;
 };
 
 const layoutExpression = `(()=>{
   const box = element => { const rect = element?.getBoundingClientRect(); return { w: rect?.width ?? 0, h: rect?.height ?? 0 }; };
-  const host = box(document.querySelector('.terminal-host')), screen = box(document.querySelector('.xterm-screen')), helper = box(document.querySelector('.xterm-helper-textarea'));
-  return { hostH: host.h, screenW: screen.w, screenH: screen.h, helperW: helper.w, helperH: helper.h };
+  const helperEl = document.querySelector('.xterm-helper-textarea');
+  const helperStyle = helperEl ? getComputedStyle(helperEl) : null;
+  const host = box(document.querySelector('.terminal-host')), screen = box(document.querySelector('.xterm-screen')), helper = box(helperEl);
+  return {
+    hostH: host.h, screenW: screen.w, screenH: screen.h, helperW: helper.w, helperH: helper.h,
+    helperPosition: helperStyle?.position ?? '', helperOpacity: helperStyle?.opacity ?? '',
+    helperPadding: helperStyle ? helperStyle.paddingTop + ' ' + helperStyle.paddingLeft : '',
+    helperBorder: helperStyle ? helperStyle.borderTopWidth + ' ' + helperStyle.borderLeftWidth : '',
+  };
 })()`;
 
 export async function verifyTerminalRendering(evaluate: Evaluate) {
@@ -26,8 +37,13 @@ export async function verifyTerminalRendering(evaluate: Evaluate) {
     throw new Error(`terminal font did not use Nerd Font: ${fonts.join(" / ")}`);
   }
   const layout = await evaluate<TerminalLayout>(layoutExpression);
-  if (layout.helperW !== 0 || layout.helperH !== 0) {
-    throw new Error(`terminal stylesheet missing; helper textarea is ${layout.helperW}x${layout.helperH}`);
+  // xterm.js sizes .xterm-helper-textarea to 1 cell (via _syncTextArea) once
+  // rendered, so verify the stylesheet's positioning/opacity/reset rules plus
+  // bounded cell size instead of requiring 0x0 before the first sync frame.
+  const styled = layout.helperPosition === "absolute" && layout.helperOpacity === "0"
+    && layout.helperPadding === "0px 0px" && layout.helperBorder === "0px 0px";
+  if (!styled || layout.helperW > 32 || layout.helperH > 48) {
+    throw new Error(`terminal stylesheet missing; helper textarea=${JSON.stringify(layout)}`);
   }
   if (layout.screenW < 200 || layout.screenH < 80) {
     throw new Error(`terminal did not lay out: ${JSON.stringify(layout)}`);

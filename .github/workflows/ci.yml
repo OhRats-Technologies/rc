@@ -391,7 +391,11 @@ jobs:
         run: |
           go install github.com/bytecodealliance/componentize-go@v0.5.3
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - run: bun run build:components
+      - name: Build browser E2E components
+        run: |
+          for name in diagnostics-store diagnostics-cli process-policy execution-runtime scheduler; do
+            sh scripts/build-component.sh "components/$name" >/dev/null
+          done
       - name: Start persistent Chrome DevTools
         run: |
           chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
