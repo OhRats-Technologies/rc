@@ -36,6 +36,8 @@ func (s *Store) migrate() error {
 		// Schema 4 adds API signing keys, schedule authority permits, and request replay nonces.
 	case version == 4:
 		// Schema 5 adds workspace invites and durable workspace audit events.
+	case version == 5:
+		// Schema 6 adds single-use QR login and enrollment pairing requests.
 	default:
 		return fmt.Errorf("unsupported database schema version %d (expected %d)", version, schemaVersion)
 	}

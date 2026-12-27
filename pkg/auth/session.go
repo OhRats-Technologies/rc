@@ -106,6 +106,7 @@ func (s *Store) PruneExpired(now time.Time) (int, error) {
 		`DELETE FROM oauth_tokens WHERE refresh_expires_ms <= ?;`,
 		`DELETE FROM request_nonces WHERE expires_ms <= ?;`,
 		`DELETE FROM workspace_invites WHERE expires_ms <= ?;`,
+		`DELETE FROM qr_requests WHERE expires_ms <= ?;`,
 	} {
 		result, err := s.db.ExecContext(ctx, statement, cutoff)
 		if err != nil {
@@ -126,6 +127,8 @@ func sessionLifetime(value string) (time.Duration, error) {
 		return DefaultSessionLifetime, nil
 	case "30d":
 		return 30 * 24 * time.Hour, nil
+	case "7d":
+		return 7 * 24 * time.Hour, nil
 	case "1d":
 		return 24 * time.Hour, nil
 	case "1h":

@@ -2,7 +2,7 @@ package auth
 
 // schemaVersion is the user_version written by the current schema. Supported
 // older versions are migrated in place; unknown versions are refused.
-const schemaVersion = 5
+const schemaVersion = 6
 
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS users (
@@ -168,4 +168,17 @@ var schema = []string{
 		PRIMARY KEY (principal, nonce_hash)
 	);`,
 	`CREATE INDEX IF NOT EXISTS request_nonces_expires_ms ON request_nonces(expires_ms);`,
+	`CREATE TABLE IF NOT EXISTS qr_requests (
+		id TEXT PRIMARY KEY,
+		kind TEXT NOT NULL CHECK (kind IN ('login', 'enroll')),
+		poll_hash BLOB NOT NULL,
+		verification_code TEXT NOT NULL,
+		state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'denied')),
+		payload TEXT NOT NULL DEFAULT '{}',
+		user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+		result TEXT NOT NULL DEFAULT '{}',
+		expires_ms INTEGER NOT NULL,
+		created_ms INTEGER NOT NULL
+	);`,
+	`CREATE INDEX IF NOT EXISTS qr_requests_expires_ms ON qr_requests(expires_ms);`,
 }

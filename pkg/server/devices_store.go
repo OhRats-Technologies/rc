@@ -86,6 +86,29 @@ func (r *DeviceRegistry) forget(id string) {
 	r.mu.Unlock()
 }
 
+// hasIdentityKey reports whether an Ed25519 Node identity key is already enrolled.
+func (r *DeviceRegistry) hasIdentityKey(publicKey string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, device := range r.devices {
+		if device.IdentityPublicKey == publicKey {
+			return true
+		}
+	}
+	return false
+}
+
+// enrollWithID persists a verified device record and adds it to the registry cache.
+func (r *DeviceRegistry) enrollWithID(device *RegisteredDevice) error {
+	if err := r.persistEnrollment(device); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.devices[device.ID] = device
+	r.mu.Unlock()
+	return nil
+}
+
 // remove revokes a device durably, then drops it from the cache.
 func (r *DeviceRegistry) remove(id string) error {
 	if r.store != nil {

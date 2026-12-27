@@ -156,6 +156,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/v1/auth/signup/options", s.handleSignupOptions)
 	mux.HandleFunc("POST /api/v1/auth/step-up/options", s.handleStepUpOptions)
 	mux.HandleFunc("POST /api/v1/auth/step-up/verify", s.handleStepUpVerify)
+	s.registerQRRoutes(mux)
 	mux.Handle("GET /api/v1/me", s.allowSessionOrAPI(http.HandlerFunc(s.handleMe)))
 	mux.HandleFunc("GET /api/v1/control/clients/{id}", s.handleControlClientStatus)
 	mux.HandleFunc("POST /api/v1/control/authorize/options", s.handleControlAuthorizeOptions)

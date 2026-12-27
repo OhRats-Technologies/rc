@@ -2,6 +2,21 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.20.19] - 2026-12-27
+
+- Add phone-approved QR sign-in (`/login`) with a pure Go zero-dependency QR
+  encoder (`pkg/qr`), matching confirmation code, mandatory fresh passkey
+  step-up on the approving phone, and optional opt-in browser terminal control
+  grant authorization so Bluetooth-less desktops can sign in without a local
+  passkey.
+- Add phone-approved QR device enrollment (`rc enroll --qr`) generating Node keys
+  locally, showing a terminal QR code and confirmation code, and completing
+  enrollment via a fresh Owner passkey step-up without storing any admin session
+  or API key on the target machine.
+- Upgrade the auth SQLite schema to v6 with single-use `qr_requests` storing
+  only SHA-256 poll-secret hashes (no plaintext session or enrollment tokens),
+  and fix the missing `7d` session lifetime in `pkg/auth/session.go`.
+
 ## [0.20.18] - 2026-12-04
 
 - Advertise both `mcp:observe` and `mcp:terminal` in the MCP/OAuth 401

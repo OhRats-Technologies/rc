@@ -64,6 +64,7 @@ func TestSessionLifetimesAndFailures(t *testing.T) {
 	cases := map[string]time.Duration{
 		"":    DefaultSessionLifetime,
 		"30d": 30 * 24 * time.Hour,
+		"7d":  7 * 24 * time.Hour,
 		"1d":  24 * time.Hour,
 		"1h":  time.Hour,
 		"90m": 90 * time.Minute,

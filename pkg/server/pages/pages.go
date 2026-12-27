@@ -135,6 +135,16 @@ func Authenticated(title, sidebar, body string, scripts, styles []string, versio
 	return strings.Replace(document, "<body>", `<body class="authenticated">`, 1)
 }
 
+// Centered wraps a focused single-column flow (such as phone QR approval) in
+// the shared centered auth shell without desktop sidebar navigation.
+func Centered(title, content string, scripts []string, version string) string {
+	body := `<main class="auth-shell"><div class="ohrats-grid auth-grid" aria-hidden="true"></div>` +
+		`<div class="auth-content">` +
+		`<a class="auth-brand" href="/"><img src="/assets/icon.svg?v=` + html.EscapeString(version) + `" alt="RC" width="32" height="32"><span class="eyebrow">RC / REMOTE CONTROL</span></a>` +
+		`<h1>` + html.EscapeString(title) + `</h1>` + content + `</div></main>`
+	return document(title, body, scripts, nil, "", false, version)
+}
+
 // Auth returns a complete authentication page.
 func Auth(page AuthPage, options Options) string {
 	title, content, extraHead := authContent(page, options)
@@ -164,7 +174,16 @@ func authContent(page AuthPage, options Options) (string, string, string) {
 		content := `<p class="muted">Use your passkey to sign in.</p>` +
 			`<form id="login-form" class="auth-form"><label>Stay signed in for<select name="lifetime">` +
 			`<option value="30d">30 days</option><option value="7d">7 days</option><option value="1d">1 day</option></select></label>` +
-			`<button class="or-button" type="submit">SIGN IN WITH PASSKEY</button></form>`
+			`<button class="or-button" type="submit">SIGN IN WITH PASSKEY</button></form>` +
+			`<div class="auth-divider">OR</div>` +
+			`<div class="qr-login-panel" data-qr-login>` +
+			`<button class="or-button secondary qr-login-start" type="button" data-qr-start>SIGN IN WITH PHONE QR</button>` +
+			`<div class="qr-login-box" data-qr-box hidden>` +
+			`<div class="qr-svg-frame" data-qr-svg></div>` +
+			`<div class="qr-code-meta"><span class="eyebrow">VERIFY CODE</span><strong class="qr-verify-code" data-qr-code></strong></div>` +
+			`<p class="meta" data-qr-status>Scan with a signed-in phone and confirm the code matches.</p>` +
+			`<button class="text-action" type="button" data-qr-cancel>CANCEL QR</button>` +
+			`</div></div>`
 		if options.PublicSignup {
 			content += `<a class="text-action" href="/signup">CREATE ACCOUNT</a>`
 		}

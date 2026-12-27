@@ -1,11 +1,14 @@
 import { qs } from "./http";
 import { authenticatePasskey, createPasskey } from "./webauthn";
+import { initQRLogin } from "./qr-login";
 
 function message(error: unknown) {
   if (error instanceof DOMException && error.name === "NotAllowedError") return "Passkey request cancelled.";
   return error instanceof Error ? error.message : "Authentication failed.";
 }
-function errorOut(error: unknown) { qs<HTMLElement>("#auth-error").textContent = message(error); }
+function errorOut(error: unknown) {
+  qs<HTMLElement>("#auth-error").textContent = error ? message(error) : "";
+}
 function destination() {
   const next = document.querySelector<HTMLElement>(".auth-content")?.dataset.authNext;
   return next || (location.search.includes("invite=") ? location.href : `${location.origin}/devices`);
@@ -39,3 +42,4 @@ document.querySelector<HTMLFormElement>("#signup-form")?.addEventListener("submi
     (window as typeof window & { turnstile?: { reset(): void } }).turnstile?.reset(); errorOut(error);
   }
 });
+initQRLogin(destination, errorOut);

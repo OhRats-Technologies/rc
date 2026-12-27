@@ -14,7 +14,7 @@ Commands:
   devices               List devices available to the signed-in account
   device                Rename a device (rc device rename <id> <name>)
   config                Read or change local Node configuration
-  enroll                Enroll this machine as an RC Node
+  enroll                Enroll this machine as an RC Node (--qr to approve from phone)
   run                   Run the foreground Node presence loop
   service               Install or manage the per-user background Node
   login                 Save an RC API key for CLI requests
