@@ -2,6 +2,12 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.20.21] - 2026-12-27
+
+- Align `GO_VERSION` to `1.27.5` across `release-prebuild.yml`,
+  `core-components.yml`, and `full-build.yml` so release binaries and
+  components build with the same patched Go toolchain as CI.
+
 ## [0.20.20] - 2026-12-27
 
 - Fix the `browser-e2e` terminal stylesheet check in
