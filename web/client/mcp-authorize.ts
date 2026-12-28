@@ -30,7 +30,7 @@ form.addEventListener("submit", async event => {
     const prepared = await api<{ grant: string; signaturePayload: string }>("/oauth/authorize/prepare", {
       method: "POST", body: JSON.stringify({ requestId: root.dataset.mcpRequest, audience: "account", scopes, lifetime }),
     });
-    await ensureControlAuthorized(true, lifetime);
+    await ensureControlAuthorized(false, lifetime);
     const signed = await signControl(prepared.signaturePayload);
     const result = await api<{ redirect: string; grantId: string; workspaceIds: string[]; requiresSync: boolean }>("/oauth/authorize/approve", {
       method: "POST", body: JSON.stringify({ requestId: root.dataset.mcpRequest, controlClientId: signed.clientId, signature: signed.signature }),
