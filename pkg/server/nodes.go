@@ -228,7 +228,7 @@ func (s *Server) runPresenceReaper() {
 			return
 		case <-ticker.C:
 			for _, device := range s.registry.reapStaleOnline() {
-				s.events.Publish("device.offline", map[string]any{"deviceId": device.ID, "name": device.Name})
+				s.events.Publish("device.offline", map[string]any{"deviceId": device.ID, "workspaceId": device.WorkspaceID, "name": device.Name})
 			}
 		}
 	}
@@ -244,7 +244,7 @@ func (s *Server) markOffline(deviceID string) {
 		return
 	}
 	s.registry.markOnline(device.ID, false)
-	s.events.Publish("device.offline", map[string]any{"deviceId": device.ID, "name": device.Name})
+	s.events.Publish("device.offline", map[string]any{"deviceId": device.ID, "workspaceId": device.WorkspaceID, "name": device.Name})
 }
 
 func validateEnrollRequest(req *node.EnrollRequest) error {

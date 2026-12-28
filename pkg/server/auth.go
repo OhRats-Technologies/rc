@@ -41,8 +41,10 @@ func (s *Server) initAuth() {
 	}
 	s.auth = store
 	s.registry.Consume = store.ConsumeEnrollmentToken
-	if err := s.ensureDefaultAuthority(); err != nil {
-		log.Fatalf("default workspace authority: %v", err)
+	if s.cfg.Development {
+		if err := s.auth.EnsureWorkspace(defaultWorkspaceID, "Default"); err != nil {
+			log.Fatalf("default workspace: %v", err)
+		}
 	}
 }
 
