@@ -2,6 +2,13 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.20.22] - 2026-12-28
+
+- Reuse an already-authorized browser Ed25519 control key on `/oauth/authorize`
+  approval instead of forcing a local WebAuthn passkey prompt.
+- Overwrite stale `lock.json` in `BootstrapLock` when re-enrolling a node to a
+  different workspace authority.
+
 ## [0.20.21] - 2026-12-27
 
 - Align `GO_VERSION` to `1.27.5` across `release-prebuild.yml`,
