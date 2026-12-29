@@ -68,3 +68,6 @@ import Rc.ValidatedLock
 import Rc.VerifiedGrant
 import Rc.WireCodec
 import Rc.WorkspaceMembership
+import Rc.RealFFI
+import Rc.RealShim
+import Rc.ServerCore

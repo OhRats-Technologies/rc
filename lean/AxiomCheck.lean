@@ -151,3 +151,9 @@ end AxiomCheck
 #print axioms Rc.RetentionPolicy.sweep_idempotent
 #print axioms Rc.AuthzPolicyData.no_row_denies
 #print axioms Rc.StateEncode.decode_encode_snapshot
+
+-- Executable integration: real shim wiring + server core.
+#print axioms Rc.RealShim.sigCode_int
+#print axioms Rc.ServerCore.health_always_200
+#print axioms Rc.ServerCore.headers_always_present
+#print axioms Rc.ServerCore.denied_never_501
