@@ -70,3 +70,4 @@ cryptographic specification axioms. Zero placeholder axioms.
 #print axioms Rc.Flows.expired_login_never_approved
 #print axioms Rc.Flows.consumed_login_never_reused
 #print axioms Rc.Flows.host_overrides_fallback
+#print axioms Rc.WebPages.offline_page_no_terminal_btn

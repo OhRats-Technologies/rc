@@ -20,7 +20,7 @@ live MCP tools, and the shared 2D cell-grid TUI + static browser viewer.
 -/
 namespace Rc.ServerRoutes
 
-def serverVersion : String := "rc-lean 0.22.1"
+def serverVersion : String := "rc-lean 0.23.0"
 
 structure FullState where
   nodeName : String
@@ -60,9 +60,9 @@ def resolveUser (pol : Auth.AuthPolicy) (st : FullState) (now : WallMs)
 
 def errJson (status : Nat) (msg : String) : Http.Response := ServerWeb.errJson status msg
 
-def tuiOfState (st : FullState) : Tui.TuiState :=
+def tuiOfState (st : FullState) (onlineIds : List String := []) : Tui.TuiState :=
   let devs := ⟨"local", st.nodeName, "local", true, true⟩ ::
-    st.domain.devices.map fun d => ⟨d.id, d.name, d.platform, d.online, false⟩
+    st.domain.devices.map fun d => ⟨d.id, d.name, d.platform, onlineIds.contains d.id, false⟩
   let rows := st.domain.processes.map fun p =>
     let ps := match p.state with
       | .starting | .running => Tui.ProcStatus.running
@@ -73,13 +73,15 @@ def tuiOfState (st : FullState) : Tui.TuiState :=
 
 def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.OAuthPolicy)
     (now : WallMs) (freshHex : String) (freshChal : ByteArray)
-    (req : Http.Request) (cols rows : Nat) : FullState × Http.Response :=
+    (req : Http.Request) (cols rows : Nat) (onlineIds : List String := []) : FullState × Http.Response :=
   match Http.route req with
-  | .index =>
-      (st, Http.mkResponse 200 [("Content-Type", "text/html; charset=utf-8")] ServerWeb.browserViewerHtml)
+  | .index | .pageDevices | .pageDevice _ | .pageAccess _ | .pageApi | .pageMcp | .pageAccount | .pageSignup =>
+      let uid := (resolveUser authPol st now req).map Prod.fst
+      let origin := ServerFlows.requestBaseUrl req oauthPol.resource
+      (st, ServerFlows.renderHtmlPage authPol st.auth st.domain uid (Http.route req) origin onlineIds)
   | .tuiFrame =>
       (st, Http.mkResponse 200 [("Content-Type", "text/plain; charset=utf-8")]
-        (Tui.renderAnsi (tuiOfState st) cols rows))
+        (Tui.renderAnsi (tuiOfState st onlineIds) cols rows))
   | .healthz =>
       (st, Http.mkResponse 200 [("Content-Type", "text/plain")] "ok")
   | .status =>
@@ -199,7 +201,7 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
                 let name := (Json.getStr j "name").getD "node"
                 let plat := (Json.getStr j "platform").getD "linux"
                 let pk := (Json.getStr j "pubkey").bind hexDecode |>.getD ByteArray.empty
-                let dev : Domain.Device := ⟨"dev-" ++ freshHex, wsId, name, plat, pk, false, 0⟩
+                let dev : Domain.Device := ⟨"dev-" ++ freshHex, wsId, name, plat, pk, 0⟩
                 match Domain.enrollDevice st.domain uid dev with
                 | .error e => (st, errJson 403 e)
                 | .ok d' => ({ st with domain := d' }, Http.jsonResponse 201 (Json.stringify (.obj [("id", .str dev.id)])))
@@ -207,7 +209,7 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
             let ds := Domain.devicesForUser st.domain uid
             let arr := ds.map fun d => Json.Value.obj [
               ("id", .str d.id), ("workspaceId", .str d.workspaceId),
-              ("name", .str d.name), ("platform", .str d.platform), ("online", .bool d.online)]
+              ("name", .str d.name), ("platform", .str d.platform), ("online", .bool (onlineIds.contains d.id))]
             (st, Http.jsonResponse 200 (Json.stringify (.obj [("devices", .arr arr)])))
   | .apiDevice devId =>
       match resolveUser authPol st now req with

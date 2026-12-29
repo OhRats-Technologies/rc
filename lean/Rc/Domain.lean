@@ -26,7 +26,6 @@ structure Device where
   name : String
   platform : String
   pubkeyEd25519 : ByteArray
-  online : Bool
   lockGen : Nat
 deriving DecidableEq
 
@@ -153,9 +152,6 @@ def renameDevice (st : DomainState) (actor devId newName : String) :
               else .ok { st with devices := st.devices.map fun x =>
                 if x.id = devId then { x with name := newName } else x }
           | none => .error "not_a_member"
-
-def setDeviceOnline (st : DomainState) (devId : String) (on : Bool) : DomainState :=
-  { st with devices := st.devices.map fun d => if d.id = devId then { d with online := on } else d }
 
 def upsertMember (st : DomainState) (actor wsId targetUser : String) (role : Cap) :
     Except String DomainState :=

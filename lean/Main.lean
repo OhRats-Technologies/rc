@@ -18,7 +18,7 @@ environment variables) and are passed explicitly into the parametric formal core
 -/
 namespace RcMain
 
-def versionText : String := "rc-lean 0.22.1 (lean/native-runtime)"
+def versionText : String := "rc-lean 0.23.0 (lean/native-runtime)"
 
 def helpText : String :=
   "rc - remote device control plane\n\n" ++

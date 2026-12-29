@@ -87,6 +87,9 @@ def ttyRaw (enable : Bool) : IO Bool := pure false
 @[extern "rc_tty_size"]
 def ttySizeRaw : IO (Array UInt32) := pure #[]
 
+@[extern "rc_http_exchange"]
+def httpExchange (host : @& String) (port : UInt32) (useTls : Bool) (req : @& ByteArray) : IO (Option ByteArray) := pure none
+
 def ttySize : IO (Option (Nat × Nat)) := do
   let a ← ttySizeRaw
   match a.toList with

@@ -3,12 +3,9 @@ import Rc.Http
 import Rc.Json
 import Rc.Domain
 import Rc.OAuthMcp
-import Rc.ServerWebHtml
-import Rc.ServerWebTermJs
-import Rc.ServerWebJs
 
 /-!
-# Rc.ServerWeb: OhRats Control Plane Browser UI + OAuth token helper
+# Rc.ServerWeb: Shared HTTP/JSON/Hex/OAuth-token helpers
 -/
 namespace Rc.ServerWeb
 
@@ -60,8 +57,5 @@ def handleOAuthToken (oauthPol : OAuthMcp.OAuthPolicy) (oauth : OAuthMcp.OAuthSt
         | .ok _ => (o', Http.jsonResponse 200 (Json.stringify (.obj [
             ("access_token", .str ("at-" ++ freshHex)),
             ("refresh_token", .str ("rt-" ++ freshHex))])))
-
-def browserViewerHtml : String :=
-  ServerWebHtml.document (ServerWebTermJs.script ++ ServerWebJs.script)
 
 end Rc.ServerWeb

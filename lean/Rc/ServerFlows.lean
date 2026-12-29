@@ -4,7 +4,9 @@ import Rc.Json
 import Rc.Auth
 import Rc.Domain
 import Rc.Flows
+import Rc.TerminalGate
 import Rc.ServerWeb
+import Rc.WebPages
 
 /-!
 # Rc.ServerFlows: Route handlers for Workspace/Device/Account lifecycle, QR/CLI login,
@@ -133,5 +135,39 @@ def handleEnrollPoll (fl : Flows.FlowState) (now : WallMs) (req : Http.Request) 
       | .pending => Http.jsonResponse 200 (Json.stringify (.obj [("status", .str "pending"), ("name", .str tk.name), ("platform", .str tk.platform)]))
       | .approved devId wsId =>
           Http.jsonResponse 200 (Json.stringify (.obj [("status", .str "approved"), ("deviceId", .str devId), ("workspaceId", .str wsId)]))
+
+def renderHtmlPage (authPol : Auth.AuthPolicy) (auth : Auth.AuthState) (dom : Domain.DomainState)
+    (userOpt : Option String) (route : Http.Route) (origin : String) (onlineIds : List String) : Http.Response :=
+  let presenceOf (id : String) : TerminalGate.DevicePresence :=
+    if onlineIds.contains id then .online 0 else .offline
+  let ps : WebPages.PageState :=
+    if auth.users.isEmpty then .setup authPol.setupToken.isSome
+    else match route with
+    | .pageSignup => if authPol.publicSignup then .signup else .login false
+    | _ => match userOpt.bind fun uid => auth.users.find? fun u => decide (u.id = uid) with
+      | none => .login authPol.publicSignup
+      | some u =>
+          let ws := dom.workspaces.filter fun w => (Domain.roleIn w u.id).isSome
+          let ds := (Domain.devicesForUser dom u.id).map fun d => (d, presenceOf d.id)
+          match route with
+          | .pageDevice devId =>
+              match ds.find? fun p => decide (p.1.id = devId) with
+              | some (d, pr) => .device u ws ds d pr origin
+              | none => .devices u ws ds
+          | .pageAccess wsId =>
+              match ws.find? fun w => decide (w.id = wsId) with
+              | some w =>
+                  let ms := w.members.map fun m =>
+                    let dn := (auth.users.find? fun x => decide (x.id = m.1)).map (·.displayName) |>.getD m.1
+                    (m.1, dn, roleName m.2)
+                  .access u ws ds w ms
+              | none => .devices u ws ds
+          | .pageApi =>
+              let ks := auth.apiKeys.filter fun k => decide (k.userId = u.id ∧ !k.revoked)
+              .api u ws ds ks
+          | .pageMcp => .mcp u ws ds origin
+          | .pageAccount => .account u ws ds
+          | _ => .devices u ws ds
+  Http.mkResponse 200 [("Content-Type", "text/html; charset=utf-8")] (WebPages.renderDocument ps)
 
 end Rc.ServerFlows

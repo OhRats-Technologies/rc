@@ -24,6 +24,13 @@ deriving DecidableEq, Repr
 
 inductive Route where
   | index
+  | pageDevices
+  | pageDevice (deviceId : String)
+  | pageAccess (wsId : String)
+  | pageApi
+  | pageMcp
+  | pageAccount
+  | pageSignup
   | tuiFrame
   | healthz
   | status
@@ -109,6 +116,11 @@ def splitChar (sep : Char) (s : String) : List String :=
 def route (req : Request) : Route :=
   let p := stripQuery req.path
   if p = "/" then .index
+  else if p = "/devices" then .pageDevices
+  else if p = "/api" then .pageApi
+  else if p = "/integrations/mcp" then .pageMcp
+  else if p = "/account" then .pageAccount
+  else if p = "/signup" then .pageSignup
   else if p = "/api/v1/tui" then .tuiFrame
   else if p = "/healthz" || p = "/api/v1/health" then .healthz
   else if p = "/api/v1/status" then .status
@@ -137,6 +149,8 @@ def route (req : Request) : Route :=
   else if p = "/oauth/revoke" then .oauthRevoke
   else if p = "/mcp" then .mcp
   else match splitChar '/' p with
+    | ["", "devices", id] => if id.isEmpty then .notFound else .pageDevice id
+    | ["", "workspaces", wsId, "access"] => if wsId.isEmpty then .notFound else .pageAccess wsId
     | ["", "api", "v1", "workspaces", wsId] => if wsId.isEmpty then .notFound else .apiWorkspace wsId
     | ["", "api", "v1", "workspaces", wsId, "members"] => if wsId.isEmpty then .notFound else .apiWorkspaceMembers wsId
     | ["", "api", "v1", "devices", id] => if id.isEmpty then .notFound else .apiDevice id

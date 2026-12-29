@@ -145,10 +145,10 @@ def toolsListJson : String :=
   "{\"name\":\"process_cancel\"}," ++
   "{\"name\":\"image_view\"}]}}"
 
-def devicesJson (ds : List Domain.Device) : String :=
+def devicesJson (ds : List Domain.Device) (onlineIds : List String := []) : String :=
   let items := ds.map fun d =>
     Json.Value.obj [("id", .str d.id), ("name", .str d.name),
-      ("platform", .str d.platform), ("online", .bool d.online)]
+      ("platform", .str d.platform), ("online", .bool (onlineIds.contains d.id))]
   Json.stringify (.obj [("jsonrpc", .str "2.0"), ("result", .obj [("machines", .arr items)])])
 
 /-! ### Theorems -/

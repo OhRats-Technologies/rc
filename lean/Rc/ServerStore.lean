@@ -104,7 +104,7 @@ def decDev (v : Value) : Option Domain.Device := do
   let plat := (getStr v "plat").getD "linux"
   let pk := (getStr v "pk" >>= ServerRoutes.hexDecode).getD ByteArray.empty
   let gen := (getNat v "gen").getD 0
-  pure ⟨id, ws, name, plat, pk, false, gen⟩
+  pure ⟨id, ws, name, plat, pk, gen⟩
 
 def encTomb (t : Domain.Tombstone) : Value :=
   .obj [("id", .str t.deviceId), ("pk", .str (hexEncode t.pubkeyEd25519))]

@@ -74,14 +74,14 @@ partial def nodeLoop (hub : Hub) (devId : String) (fd : UInt32) : IO Unit := do
       let ok ← RealFFI.socketWrite fd (WsRelay.encodeFrame .ping ByteArray.empty)
       if ok then nodeLoop hub devId fd else pure ()
 
-def handleNodeConnect (hub : Hub) (stRef : IO.Ref ServerRoutes.FullState)
-    (devId : String) (fd : UInt32) : IO Unit := do
-  stRef.modify fun s => { s with domain := Domain.setDeviceOnline s.domain devId true }
+def onlineIds (hub : Hub) : IO (List String) := do
+  pure ((← hub.nodeConns.get).map Prod.fst)
+
+def handleNodeConnect (hub : Hub) (devId : String) (fd : UInt32) : IO Unit := do
   hub.nodeConns.modify fun xs => (devId, fd) :: xs.filter fun p => p.1 != devId
   broadcastSse hub "device.online" (Json.stringify (.obj [("deviceId", .str devId)]))
   try nodeLoop hub devId fd finally
     hub.nodeConns.modify (·.filter fun p => p.2 != fd)
-    stRef.modify fun s => { s with domain := Domain.setDeviceOnline s.domain devId false }
     broadcastSse hub "device.offline" (Json.stringify (.obj [("deviceId", .str devId)]))
 
 partial def termLoop (fd nodeFd : UInt32) : IO Unit := do

@@ -2,6 +2,7 @@ import Rc.FFI
 import Rc.RealFFI
 import Rc.Core
 import Rc.Json
+import Rc.HttpClient
 
 /-!
 # Rc.Upgrade: Self-updater with SHA-256 verification and atomic binary replacement
@@ -13,7 +14,7 @@ code-signature vnodes are never invalidated in-place).
 -/
 namespace Rc.Upgrade
 
-def currentVersion : String := "0.22.1"
+def currentVersion : String := "0.23.0"
 def defaultRepo : String := "OhRats-Technologies/rc"
 
 def detectAsset : IO (Option String) := do
@@ -33,15 +34,17 @@ def detectAsset : IO (Option String) := do
   | some o, some a => pure (some s!"rc-{o}-{a}")
   | _, _ => pure none
 
-def fetchText (url : String) : IO (Except String String) := do
-  let out ← IO.Process.output { cmd := "curl", args := #["-fsSL", "-H", "User-Agent: rc-cli", url] }
-  if out.exitCode == 0 then pure (.ok out.stdout)
-  else pure (.error s!"curl failed ({out.exitCode}): {out.stderr.trimAscii}")
+def fetchText (url : String) : IO (Except String String) :=
+  HttpClient.requestText "GET" url "" [("Accept", "application/vnd.github+json")]
 
 def downloadFile (url dst : String) : IO (Except String Unit) := do
-  let out ← IO.Process.output { cmd := "curl", args := #["-fsSL", "-o", dst, url] }
-  if out.exitCode == 0 then pure (.ok ())
-  else pure (.error s!"download failed ({out.exitCode}): {out.stderr.trimAscii}")
+  match ← HttpClient.requestRaw "GET" url ByteArray.empty with
+  | .error e => pure (.error e)
+  | .ok r =>
+      if 200 ≤ r.status && r.status < 300 then do
+        IO.FS.writeBinFile dst r.body
+        pure (.ok ())
+      else pure (.error s!"download HTTP {r.status}")
 
 def parseChecksumFor (sumsText asset : String) : Option String :=
   sumsText.splitOn "\n" |>.findSome? fun line =>

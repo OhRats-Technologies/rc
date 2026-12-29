@@ -30,7 +30,7 @@ for d in /opt/homebrew /usr/local /opt/local; do
     break
   fi
 done
-for f in rc_crypto rc_crypto_asym; do
+for f in rc_crypto rc_crypto_asym rc_tls; do
   # -Wno-deprecated-declarations: rc_crypto_asym.c uses low-level
   # ECDSA_do_verify (prehashed P-256 verify; no EVP one-shot exists).
   cc -O2 -Wno-deprecated-declarations $ossl_inc -I"$prefix/include" \
@@ -64,7 +64,8 @@ MACOSX_DEPLOYMENT_TARGET=99.0 "$prefix/bin/clang" \
   .lake/build/ir/rc_durability.o .lake/build/ir/rc_spawn.o \
   .lake/build/ir/rc_socket.o .lake/build/ir/rc_tty.o \
   .lake/build/ir/rc_crypto.o .lake/build/ir/rc_crypto_asym.o \
-  $ossl_lib -lcrypto $extra_libs
+  .lake/build/ir/rc_tls.o \
+  $ossl_lib -lssl -lcrypto $extra_libs
 
 mkdir -p ../dist
 rm -f ../dist/rc ../dist/rc-server

@@ -269,7 +269,9 @@ try:
 
     # --- Journey 6: Browser UI, CLI TUI, Pair, Daemon, Account Deletion Cascade ---
     st, _, html = req("GET", "/")
-    assert st == 200 and b"navigator.credentials.create" in html and b"Enroll device" in html and b"Delete account" in html
+    assert st == 200 and b"Sign in to RC" in html and b"<main class=\"site-shell\">" not in html
+    st, _, dev_html = req("GET", "/devices", headers={"Cookie": cookie})
+    assert st == 200 and b"<main class=\"site-shell\">" in dev_html and b"Enroll device" in dev_html
     st, _, tui = req("GET", "/api/v1/tui")
     assert st == 200 and b"this machine" in tui and b"tab computers" in tui and b".rc-state" not in tui
     assert req("DELETE", "/api/v1/me", headers={"Cookie": cookie})[0] == 200

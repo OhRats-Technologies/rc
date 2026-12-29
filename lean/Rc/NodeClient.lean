@@ -3,6 +3,7 @@ import Rc.RealFFI
 import Rc.Core
 import Rc.Json
 import Rc.QrEncode
+import Rc.HttpClient
 
 /-!
 # Rc.NodeClient: CLI login/logout, real Node enrollment, device listing, and OS service management
@@ -22,13 +23,9 @@ def ensureDir (d : String) : IO Unit := do
   try IO.FS.createDirAll d catch _ => pure ()
 
 def curlJson (method url body : String) (cookie : Option String := none) : IO (Except String String) := do
-  let mut args : Array String := #["-fsSL", "-X", method, "-H", "Content-Type: application/json"]
-  if let some c := cookie then args := args ++ #["-H", s!"Cookie: rc_session={c}"]
-  if !body.isEmpty then args := args ++ #["-d", body]
-  args := args.push url
-  let out ← IO.Process.output { cmd := "curl", args }
-  if out.exitCode == 0 then pure (.ok out.stdout)
-  else pure (.error out.stderr.trimAscii.toString)
+  let hdrs := [("Content-Type", "application/json")] ++
+    match cookie with | some c => [("Cookie", s!"rc_session={c}")] | none => []
+  HttpClient.requestText method url body hdrs
 
 def printQr (url : String) : IO Unit := do
   match QrEncode.renderHalfBlocks url with

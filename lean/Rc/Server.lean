@@ -15,7 +15,7 @@ import Rc.LiveBridge
 namespace Rc.Server
 
 def handleLiveMcp (st : ServerRoutes.FullState) (procEnv : LiveMcp.ProcEnv)
-    (now : WallMs) (req : Http.Request) : IO Http.Response := do
+    (onlineIds : List String) (now : WallMs) (req : Http.Request) : IO Http.Response := do
   if req.method ≠ .POST then pure (ServerRoutes.errJson 405 "method_not_allowed")
   else
     let held : Cap :=
@@ -41,7 +41,7 @@ def handleLiveMcp (st : ServerRoutes.FullState) (procEnv : LiveMcp.ProcEnv)
           if !OAuthMcp.mcpToolAllowed held tool then
             pure (ServerRoutes.errJson 403 "insufficient_scope")
           else if tool = "machines_list" then
-            pure (Http.jsonResponse 200 (OAuthMcp.devicesJson st.domain.devices))
+            pure (Http.jsonResponse 200 (OAuthMcp.devicesJson st.domain.devices onlineIds))
           else if tool = "process_run" then
             let dev := (Json.getStr args "deviceId").getD "local"
             let argv := Json.getStrs args "argv"
@@ -170,7 +170,7 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
               | some _ =>
                   match WsRelay.upgradeResponse req with
                   | some upg =>
-                      if ← RealFFI.socketWrite fd upg then LiveBridge.handleNodeConnect hub ref devId fd
+                      if ← RealFFI.socketWrite fd upg then LiveBridge.handleNodeConnect hub devId fd
                       let _ ← RealFFI.fdClose fd
                   | none =>
                       let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 400 "websocket_upgrade_required"))
@@ -185,7 +185,8 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
                   let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 400 "missing_websocket_key"))
                   let _ ← RealFFI.fdClose fd
           | .mcp =>
-              let resp ← handleLiveMcp st procEnv now req
+              let onIds ← LiveBridge.onlineIds hub
+              let resp ← handleLiveMcp st procEnv onIds now req
               let _ ← RealFFI.socketWrite fd (Http.serialize resp)
               let _ ← RealFFI.fdClose fd
           | .apiProcesses dev =>
@@ -203,12 +204,14 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
                     let _ ← RealFFI.socketWrite fd (Http.serialize resp)
                     let _ ← RealFFI.fdClose fd
               else
-                let (st', resp) := ServerRoutes.dispatch st authPol oauthPol now freshHex chal req cols rows
+                let onIds ← LiveBridge.onlineIds hub
+                let (st', resp) := ServerRoutes.dispatch st authPol oauthPol now freshHex chal req cols rows onIds
                 ref.set st'
                 let _ ← RealFFI.socketWrite fd (Http.serialize resp)
                 let _ ← RealFFI.fdClose fd
           | _ =>
-              let (st', resp) := ServerRoutes.dispatch st authPol oauthPol now freshHex chal req cols rows
+              let onIds ← LiveBridge.onlineIds hub
+              let (st', resp) := ServerRoutes.dispatch st authPol oauthPol now freshHex chal req cols rows onIds
               ref.set st'
               if req.method ≠ .GET && req.method ≠ .OPTIONS then
                 let _ ← ServerStore.saveState dataDir st'

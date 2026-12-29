@@ -95,7 +95,7 @@ def approveEnroll (dom : Domain.DomainState) (fl : FlowState) (now : WallMs)
       if tk.expiresAt.ms ≤ now.ms then .error "code_expired"
       else match tk.status with
       | .pending =>
-          let dev : Domain.Device := ⟨newDevId, wsId, tk.name, tk.platform, tk.pubkeyEd25519, false, 0⟩
+          let dev : Domain.Device := ⟨newDevId, wsId, tk.name, tk.platform, tk.pubkeyEd25519, 0⟩
           match Domain.enrollDevice dom actor dev with
           | .error e => .error e
           | .ok dom' =>
