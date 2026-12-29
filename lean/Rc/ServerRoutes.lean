@@ -20,7 +20,7 @@ live MCP tools, and the shared 2D cell-grid TUI + static browser viewer.
 -/
 namespace Rc.ServerRoutes
 
-def serverVersion : String := "rc-lean 0.22.0"
+def serverVersion : String := "rc-lean 0.22.1"
 
 structure FullState where
   nodeName : String
@@ -112,7 +112,7 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
       let (a', d', r) := ServerAuth.finishReg authPol st.auth st.domain now freshHex req.body .register
       ({ st with auth := a', domain := d' }, r)
   | .authQrStart =>
-      let (fl', r) := ServerFlows.handleQrStart st.flows now freshHex oauthPol.resource; ({ st with flows := fl' }, r)
+      let (fl', r) := ServerFlows.handleQrStart st.flows now freshHex (ServerFlows.requestBaseUrl req oauthPol.resource); ({ st with flows := fl' }, r)
   | .authQrApprove =>
       match resolveUser authPol st now req with
       | none => (st, errJson 401 "unauthorized")
@@ -120,7 +120,7 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
   | .authQrPoll =>
       let (fl', r) := ServerFlows.handleQrPoll st.flows now req; ({ st with flows := fl' }, r)
   | .enrollStart =>
-      let (fl', r) := ServerFlows.handleEnrollStart st.flows now freshHex oauthPol.resource req; ({ st with flows := fl' }, r)
+      let (fl', r) := ServerFlows.handleEnrollStart st.flows now freshHex (ServerFlows.requestBaseUrl req oauthPol.resource) req; ({ st with flows := fl' }, r)
   | .enrollApprove =>
       match resolveUser authPol st now req with
       | none => (st, errJson 401 "unauthorized")

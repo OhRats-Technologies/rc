@@ -18,7 +18,7 @@ environment variables) and are passed explicitly into the parametric formal core
 -/
 namespace RcMain
 
-def versionText : String := "rc-lean 0.22.0 (lean/native-runtime)"
+def versionText : String := "rc-lean 0.22.1 (lean/native-runtime)"
 
 def helpText : String :=
   "rc - remote device control plane\n\n" ++
@@ -123,7 +123,8 @@ def dispatch : Rc.Cli.Command → IO UInt32
       let apiSkew ← envNat "RC_API_SKEW_MS" 60000
       let accessTtl ← envNat "RC_OAUTH_ACCESS_TTL_MS" 3600000
       let refreshTtl ← envNat "RC_OAUTH_REFRESH_TTL_MS" 2592000000
-      let resUrl ← envStr "RC_PUBLIC_URL" s!"http://127.0.0.1:{port}"
+      let coolUrl ← envStr "COOLIFY_URL" ""
+      let resUrl ← envStr "RC_PUBLIC_URL" (if !coolUrl.isEmpty then coolUrl else s!"http://127.0.0.1:{port}")
       let dataDir ← envStr "RC_DATA_DIR" ".rc-data"
       let journalLim ← envNat "RC_JOURNAL_LIMIT" 262144
       let lim := max 1 journalLim

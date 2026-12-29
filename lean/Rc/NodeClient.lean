@@ -60,7 +60,8 @@ def runLogin (urlOpt : Option String) : IO UInt32 := do
         let url ← Json.getStr j "url"
         pure (code, url) with
       | none => do IO.eprintln "rc login: invalid server response"; pure 1
-      | some (code, url) => do
+      | some (code, _) => do
+          let url := base ++ "/#approve=" ++ code
           IO.println "Scan or open in your browser to sign in:\n"
           printQr url
           let rec poll (n : Nat) : IO UInt32 := do
@@ -138,7 +139,8 @@ def runEnroll (urlOpt nameOpt : Option String) (fallbackHost : String) : IO UInt
         let url ← Json.getStr j "url"
         pure (code, url) with
       | none => do IO.eprintln "rc enroll: invalid server response"; pure 1
-      | some (code, url) => do
+      | some (code, _) => do
+          let url := base ++ "/#enroll=" ++ code
           IO.println s!"Approve enrollment for '{name}' in your browser:\n"
           printQr url
           let rec poll (n : Nat) : IO UInt32 := do

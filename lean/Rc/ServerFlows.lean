@@ -14,6 +14,16 @@ namespace Rc.ServerFlows
 
 def errJson := ServerWeb.errJson
 
+def requestBaseUrl (req : Http.Request) (fallback : String) : String :=
+  match Http.getHeader req "host" with
+  | some h =>
+      if h.isEmpty then fallback
+      else
+        let proto := (Http.getHeader req "x-forwarded-proto").getD
+          (if h.startsWith "127.0.0.1" || h.startsWith "localhost" then "http" else "https")
+        s!"{proto}://{h}"
+  | none => fallback
+
 def roleName (c : Cap) : String :=
   if Cap.leB Cap.owner c then "owner"
   else if Cap.leB Cap.operator c then "operator"

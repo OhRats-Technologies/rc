@@ -150,7 +150,10 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
                   let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 401 "unauthorized"))
                   let _ ← RealFFI.fdClose fd
               | some _ =>
-                  match WsRelay.upgradeResponse req with
+                  if !(← LiveBridge.isNodeConnected hub devId) then
+                    let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 409 "device_offline"))
+                    let _ ← RealFFI.fdClose fd
+                  else match WsRelay.upgradeResponse req with
                   | some upg =>
                       if ← RealFFI.socketWrite fd upg then LiveBridge.handleTerminalWs hub devId fd
                       let _ ← RealFFI.fdClose fd

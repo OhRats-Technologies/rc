@@ -58,10 +58,10 @@ def script : String :=
   "{label:'Access',fn:async()=>{S.view='access';S.wsId=id;S.deviceId=null;await loadMembers(id);renderSidebar();renderPage();}}," ++
   "{label:'Rename',fn:()=>{S.renameKey='ws:'+id;renderSidebar();}}," ++
   "{label:'Delete',danger:true,fn:()=>openConfirm('Delete workspace','Delete '+wsNameOf(id)+' and all its devices?',async()=>{await fetch('/api/v1/workspaces/'+encodeURIComponent(id),{method:'DELETE'});if(S.wsId===id)S.view='devices';await loadData();})}]);});" ++
-  "el.querySelectorAll('[data-devm]').forEach(b=>b.onclick=e=>{e.stopPropagation();const id=b.dataset.devm;const d=S.devices.find(x=>x.id===id);openCtx(b,[" ++
-  "{label:'Terminal',fn:()=>{S.view='device';S.deviceId=id;S.termOpen=true;renderSidebar();renderPage();}}," ++
-  "{label:'Rename',fn:()=>{S.renameKey='dev:'+id;renderSidebar();}}," ++
-  "{label:'Delete',danger:true,fn:()=>openConfirm('Delete device','Remove '+(d?d.name:id)+'?',async()=>{await fetch('/api/v1/devices/'+encodeURIComponent(id),{method:'DELETE'});if(S.deviceId===id){S.view='devices';S.deviceId=null;}await loadData();})}]);});" ++
+  "el.querySelectorAll('[data-devm]').forEach(b=>b.onclick=e=>{e.stopPropagation();const id=b.dataset.devm;const d=S.devices.find(x=>x.id===id);const items=[];" ++
+  "if(d&&d.online)items.push({label:'Terminal',fn:()=>{S.view='device';S.deviceId=id;S.termOpen=true;renderSidebar();renderPage();}});" ++
+  "items.push({label:'Rename',fn:()=>{S.renameKey='dev:'+id;renderSidebar();}});" ++
+  "items.push({label:'Delete',danger:true,fn:()=>openConfirm('Delete device','Remove '+(d?d.name:id)+'?',async()=>{await fetch('/api/v1/devices/'+encodeURIComponent(id),{method:'DELETE'});if(S.deviceId===id){S.view='devices';S.deviceId=null;}await loadData();})});openCtx(b,items);});" ++
   "const nw=$('newWsIn');if(nw){nw.focus();nw.onkeydown=async e=>{if(e.key==='Escape'){S.addingWs=false;renderSidebar();}" ++
   "if(e.key==='Enter'){const name=nw.value.trim();S.addingWs=false;if(name){await fetch('/api/v1/workspaces',{method:'POST',body:JSON.stringify({name})});await loadData();}else renderSidebar();}};" ++
   "nw.onblur=()=>{if(S.addingWs){S.addingWs=false;renderSidebar();}};}" ++
@@ -87,10 +87,11 @@ def script : String :=
   "'<table class=\"tbl\"><thead><tr><th>Node</th><th>Platform</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table>';}" ++
   "function renderDeviceDetail(){" ++
   "const d=S.devices.find(x=>x.id===S.deviceId);if(!d){S.view='devices';S.deviceId=null;return renderDevices();}" ++
-  "const term=S.termOpen?'<div class=\"term-box\"><div class=\"term-head\"><span>Terminal · '+esc(d.name)+'</span><div style=\"display:flex;gap:12px;align-items:center\"><span id=\"termState\">connecting</span><button class=\"text-action\" id=\"closeTermBtn\">Close</button></div></div><pre class=\"term-out\" id=\"termOut\" tabindex=\"0\"></pre></div>':'';" ++
+  "if(!d.online&&S.termOpen){closeTerm();S.termOpen=false;}" ++
+  "const term=S.termOpen&&d.online?'<div class=\"term-box\"><div class=\"term-head\"><span>Terminal · '+esc(d.name)+'</span><div style=\"display:flex;gap:12px;align-items:center\"><span id=\"termState\">connecting</span><button class=\"text-action\" id=\"closeTermBtn\">Close</button></div></div><pre class=\"term-out\" id=\"termOut\" tabindex=\"0\"></pre></div>':'';" ++
+  "const termBtn=d.online?'<button class=\"or-button\" id=\"openTermBtn\">Terminal</button>':'<button class=\"or-button ghost\" disabled title=\"Device is offline\">Offline</button>';" ++
   "return '<div class=\"page-head\"><div><p class=\"eyebrow\">Device · '+esc(wsNameOf(d.workspaceId))+'</p><h1 class=\"page-title\">'+esc(d.name)+'</h1></div>'+" ++
-  "'<div class=\"head-actions\"><span class=\"stat-pill'+(d.online?' on':'')+'\"><span class=\"dot'+(d.online?' on':'')+'\"></span>'+(d.online?'ONLINE':'OFFLINE')+'</span>'+" ++
-  "'<button class=\"or-button\" id=\"openTermBtn\">Terminal</button>'+" ++
+  "'<div class=\"head-actions\"><span class=\"stat-pill'+(d.online?' on':'')+'\"><span class=\"dot'+(d.online?' on':'')+'\"></span>'+(d.online?'ONLINE':'OFFLINE')+'</span>'+termBtn+" ++
   "'<button class=\"or-button ghost\" id=\"renDevBtn\">Rename</button>'+" ++
   "'<button class=\"or-button danger\" id=\"delDevBtn\">Delete</button></div></div>'+term+" ++
   "'<div class=\"section\"><h2>Identity</h2><p class=\"mono\">ID: '+esc(d.id)+' &nbsp;·&nbsp; Platform: '+esc(d.platform||'unknown')+'</p></div>'+" ++
