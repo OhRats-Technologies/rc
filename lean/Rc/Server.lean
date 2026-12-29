@@ -150,16 +150,18 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
                   let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 401 "unauthorized"))
                   let _ ← RealFFI.fdClose fd
               | some _ =>
-                  if !(← LiveBridge.isNodeConnected hub devId) then
-                    let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 409 "device_offline"))
-                    let _ ← RealFFI.fdClose fd
-                  else match WsRelay.upgradeResponse req with
-                  | some upg =>
-                      if ← RealFFI.socketWrite fd upg then LiveBridge.handleTerminalWs hub devId fd
+                  match TerminalGate.openGate devId (← LiveBridge.presenceOf hub devId) with
+                  | .rejectedOffline =>
+                      let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 409 "device_offline"))
                       let _ ← RealFFI.fdClose fd
-                  | none =>
-                      let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 400 "websocket_upgrade_required"))
-                      let _ ← RealFFI.fdClose fd
+                  | .attached node =>
+                      match WsRelay.upgradeResponse req with
+                      | some upg =>
+                          if ← RealFFI.socketWrite fd upg then LiveBridge.handleTerminalWs hub node fd
+                          let _ ← RealFFI.fdClose fd
+                      | none =>
+                          let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 400 "websocket_upgrade_required"))
+                          let _ ← RealFFI.fdClose fd
           | .nodeConnect devId =>
               match Domain.findDevice st.domain devId with
               | none =>

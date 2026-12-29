@@ -40,5 +40,6 @@ import Rc.ServerAuth
 import Rc.ServerFlows
 import Rc.ServerRoutes
 import Rc.ServerStore
+import Rc.TerminalGate
 import Rc.LiveBridge
 import Rc.Server

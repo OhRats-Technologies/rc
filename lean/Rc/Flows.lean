@@ -119,4 +119,43 @@ def renderQrSvg (text : String) : String :=
       s!"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {total} {total}\" width=\"200\" height=\"200\" shape-rendering=\"crispEdges\">" ++
       s!"<rect width=\"{total}\" height=\"{total}\" fill=\"#efede5\"/><g fill=\"#161514\">{rects}</g></svg>"
 
+/-- Resolve canonical public origin from incoming `Host` / `X-Forwarded-Proto` headers,
+never leaking a loopback fallback when a public `Host` header is present. -/
+def resolveOrigin (hostOpt protoOpt : Option String) (fallback : String) : String :=
+  match hostOpt with
+  | some h =>
+      if h.isEmpty then fallback
+      else
+        let proto := protoOpt.getD
+          (if h.startsWith "127.0.0.1" || h.startsWith "localhost" then "http" else "https")
+        s!"{proto}://{h}"
+  | none => fallback
+
+/-! ### Theorems -/
+
+theorem expired_login_never_approved {pol : Auth.AuthPolicy} {auth : Auth.AuthState}
+    {fl : FlowState} {now : WallMs} {code uid tok : String} {lc : LoginCode}
+    (hfind : fl.loginCodes.find? (fun c => decide (c.code = code)) = some lc)
+    (hexp : lc.expiresAt.ms ≤ now.ms) :
+    approveLoginCode pol auth fl now code uid tok = .error "code_expired" := by
+  unfold approveLoginCode
+  simp [hfind, hexp]
+
+theorem consumed_login_never_reused {fl : FlowState} {now : WallMs} {code : String}
+    {lc : LoginCode}
+    (hfind : fl.loginCodes.find? (fun c => decide (c.code = code)) = some lc)
+    (hcons : lc.status = .consumed) :
+    (pollLoginCode fl now code).2 = .expired := by
+  unfold pollLoginCode
+  simp only [hfind]
+  split
+  · rfl
+  · simp [hcons]
+
+theorem host_overrides_fallback {h : String} {protoOpt : Option String} {fb : String}
+    (hne : h.isEmpty = false) :
+    resolveOrigin (some h) protoOpt fb =
+      s!"{protoOpt.getD (if h.startsWith "127.0.0.1" || h.startsWith "localhost" then "http" else "https")}://{h}" := by
+  simp [resolveOrigin, hne]
+
 end Rc.Flows

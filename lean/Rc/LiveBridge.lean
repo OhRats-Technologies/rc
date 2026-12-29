@@ -5,6 +5,7 @@ import Rc.Json
 import Rc.WsRelay
 import Rc.Domain
 import Rc.ServerRoutes
+import Rc.TerminalGate
 
 /-!
 # Rc.LiveBridge: Concurrent SSE `/api/v1/events`, Node WebSocket transport, and Interactive PTY Terminal Bridge
@@ -105,18 +106,17 @@ partial def termLoop (fd nodeFd : UInt32) : IO Unit := do
       let ok ← RealFFI.socketWrite fd (WsRelay.encodeFrame .ping ByteArray.empty)
       if ok then termLoop fd nodeFd
 
-def isNodeConnected (hub : Hub) (devId : String) : IO Bool := do
-  pure ((← hub.nodeConns.get).any fun p => p.1 == devId)
-
-def handleTerminalWs (hub : Hub) (devId : String) (fd : UInt32) : IO Unit := do
+def presenceOf (hub : Hub) (devId : String) : IO TerminalGate.DevicePresence := do
   match (← hub.nodeConns.get).find? fun p => p.1 == devId with
-  | none =>
-      let _ ← sendWsText fd "Device is offline.\r\n"
-      let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .close ByteArray.empty)
-  | some (_, nodeFd) =>
-      hub.termClients.modify ((devId, fd) :: ·)
-      let _ ← sendWsText nodeFd "{\"type\":\"term.open\"}"
-      try termLoop fd nodeFd finally
-        hub.termClients.modify (·.filter fun p => p.2 != fd)
+  | none => pure .offline
+  | some (_, nodeFd) => pure (.online nodeFd)
+
+/-- Accepts ONLY a proof-carrying `TerminalGate.ConnectedNode` witness:
+calling this for an offline device is a Lean compile-time type error. -/
+def handleTerminalWs (hub : Hub) (node : TerminalGate.ConnectedNode) (fd : UInt32) : IO Unit := do
+  hub.termClients.modify ((node.deviceId, fd) :: ·)
+  let _ ← sendWsText node.nodeFd "{\"type\":\"term.open\"}"
+  try termLoop fd node.nodeFd finally
+    hub.termClients.modify (·.filter fun p => p.2 != fd)
 
 end Rc.LiveBridge

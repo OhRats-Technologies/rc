@@ -65,3 +65,8 @@ cryptographic specification axioms. Zero placeholder axioms.
 #print axioms Rc.ServerRoutes.unknown_404
 #print axioms Rc.ServerRoutes.unauthenticated_me_401
 #print axioms Rc.WsRelay.encodeFrame_size_short
+#print axioms Rc.TerminalGate.offline_never_attaches
+#print axioms Rc.TerminalGate.attached_implies_online
+#print axioms Rc.Flows.expired_login_never_approved
+#print axioms Rc.Flows.consumed_login_never_reused
+#print axioms Rc.Flows.host_overrides_fallback
