@@ -13,7 +13,7 @@ code-signature vnodes are never invalidated in-place).
 -/
 namespace Rc.Upgrade
 
-def currentVersion : String := "0.21.3"
+def currentVersion : String := "0.21.4"
 def defaultRepo : String := "OhRats-Technologies/rc"
 
 def detectAsset : IO (Option String) := do

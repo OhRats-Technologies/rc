@@ -171,9 +171,12 @@ def drawComposer (g : Grid) (x y w : Nat) (st : TuiState) : Grid :=
   -- Target computer metadata row inside composer
   let dotCol := if dev.online then cMint else cRose
   let whereTxt := if dev.isLocal then "this machine" else dev.os
+  let maxName := max 8 (min 28 (w - min w (whereTxt.length + 24)))
+  let dispName := if dev.name.length ≤ maxName then dev.name
+    else String.ofList (dev.name.toList.take (maxName - 1)) ++ "…"
   let metaLeft : List (String × Style) :=
     [ ("● ", { fg := dotCol, bg := bgPanel })
-    , (dev.name, { fg := cAccent, bg := bgPanel, bold := true })
+    , (dispName, { fg := cAccent, bg := bgPanel, bold := true })
     , (" · " ++ whereTxt, { fg := cMuted, bg := bgPanel }) ]
   let hint := "tab computers"
   let g := g.putSpans (x + 2) (y + 2) (w - min w (hint.length + 4)) metaLeft
