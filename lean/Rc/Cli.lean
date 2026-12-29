@@ -1,0 +1,83 @@
+/-!
+# Rc.Cli: Total static CLI parser for the single `rc` binary
+
+Closed command table with zero unknown-command fallthrough.
+-/
+namespace Rc.Cli
+
+inductive Command where
+  | version
+  | help (topic : Option String)
+  | commands
+  | serve (port : Nat) (publicMode : Bool)
+  | execRun (device : String) (argv : List String)
+  | daemon (stateDir : Option String)
+  | pair (baseUrl : Option String)
+  | tui (stateDir : Option String)
+  | doctor (stateDir : Option String)
+  | upgrade (checkOnly : Bool)
+deriving DecidableEq, Repr
+
+inductive ParseError where
+  | missingArg (name : String)
+  | invalidArg (name value : String)
+  | unknownCommand (name : String)
+deriving DecidableEq, Repr
+
+def parseNatOpt (s : String) : Option Nat :=
+  if s.isEmpty then none
+  else s.toList.foldl (fun acc c =>
+    match acc with
+    | none => none
+    | some n =>
+        if '0' ≤ c ∧ c ≤ '9' then some (n * 10 + (c.toNat - '0'.toNat))
+        else none) (some 0)
+
+def parsePort (portStr : String) : Except ParseError Nat :=
+  match parseNatOpt portStr with
+  | some p => if 1 ≤ p ∧ p ≤ 65535 then .ok p else .error (.invalidArg "port" portStr)
+  | none => .error (.invalidArg "port" portStr)
+
+def parseArgs : List String → Except ParseError Command
+  | [] => .ok (.tui none)
+  | ["version"] | ["--version"] | ["-v"] => .ok .version
+  | ["help"] | ["--help"] | ["-h"] => .ok (.help none)
+  | ["help", topic] => .ok (.help (some topic))
+  | ["commands"] => .ok .commands
+  | ["serve", portStr] => (parsePort portStr).map (fun p => .serve p false)
+  | ["serve", portStr, "--public"] => (parsePort portStr).map (fun p => .serve p true)
+  | ["serve", "--public", portStr] => (parsePort portStr).map (fun p => .serve p true)
+  | ["serve"] => .error (.missingArg "port")
+  | ["run"] => .ok (.daemon none)
+  | ["run", "--state-dir", dir] => .ok (.daemon (some dir))
+  | "run" :: device :: "--" :: argv =>
+      if argv.isEmpty then .error (.missingArg "argv")
+      else .ok (.execRun device argv)
+  | ["pair"] => .ok (.pair none)
+  | ["pair", "--url", url] => .ok (.pair (some url))
+  | ["tui"] => .ok (.tui none)
+  | ["tui", "--state-dir", dir] => .ok (.tui (some dir))
+  | ["doctor"] => .ok (.doctor none)
+  | ["doctor", "--state-dir", dir] => .ok (.doctor (some dir))
+  | ["upgrade"] => .ok (.upgrade false)
+  | ["upgrade", "--check"] => .ok (.upgrade true)
+  | cmd :: _ => .error (.unknownCommand cmd)
+
+def parseErrorText : ParseError → String
+  | .missingArg n => s!"rc: missing argument: {n}"
+  | .invalidArg n v => s!"rc: invalid {n}: {v}"
+  | .unknownCommand c => s!"rc: unknown command: {c}"
+
+example : parseArgs [] = .ok (.tui none) := rfl
+example : parseArgs ["version"] = .ok .version := rfl
+example : parseArgs ["upgrade"] = .ok (.upgrade false) := rfl
+example : parseArgs ["upgrade", "--check"] = .ok (.upgrade true) := rfl
+example : parseArgs ["run", "dev", "--", "/bin/echo", "hi"] =
+    .ok (.execRun "dev" ["/bin/echo", "hi"]) := rfl
+example : parseArgs ["serve", "8080"] = .ok (.serve 8080 false) := rfl
+example : parseArgs ["serve", "8080", "--public"] = .ok (.serve 8080 true) := rfl
+example : parseArgs ["pair"] = .ok (.pair none) := rfl
+example : parseArgs ["tui"] = .ok (.tui none) := rfl
+example : parseArgs ["frobnicate"] = .error (.unknownCommand "frobnicate") := rfl
+
+end Rc.Cli

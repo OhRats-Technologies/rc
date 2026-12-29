@@ -1,12 +1,7 @@
 #include "rc_internal.h"
 #include <string.h>
-#if defined(_WIN32)
-lean_obj_res rc_fsync_file(lean_obj_arg a) { (void)a; return rc_bool(0); }
-lean_obj_res rc_fsync_dir(lean_obj_arg a) { (void)a; return rc_bool(0); }
-lean_obj_res rc_rename_atomic(lean_obj_arg a, lean_obj_arg b) { (void)a; (void)b; return rc_bool(0); }
-lean_obj_res rc_flock_nb(lean_obj_arg a) { (void)a; return rc_bool(0); }
-lean_obj_res rc_stat_snapshot(lean_obj_arg a) { (void)a; return lean_alloc_array(0, 0); }
-#else
+/* Windows implementations live in rc_win32_dur.c; this TU is POSIX-only. */
+#if !defined(_WIN32)
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -80,5 +75,4 @@ lean_obj_res rc_stat_snapshot(lean_obj_arg path) {
     vals[6] = 0;
     return lean_io_result_mk_ok(rc_u32_array(vals, 7));
 }
-/* Sockets (IPv4 only in v1) + fd IO. */
-#endif /* _WIN32 */
+#endif /* !_WIN32 */

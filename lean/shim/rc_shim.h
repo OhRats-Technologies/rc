@@ -3,7 +3,8 @@
  * Boundary philosophy (lean/Rc/FFI.lean): OS effects are assumed, never
  * proved in Lean; this file is the native side of that assumption for
  * spawn/pipes, durability, locking, stat, and sockets. Crypto/clock/RNG
- * externs in FFI.lean are NOT here (separate libsodium/OpenSSL shim).
+ * externs (Rc.FFI, OpenSSL EVP) are declared at the bottom of this file
+ * and implemented in rc_crypto.c / rc_crypto_asym.c.
  *
  * Shim contract (lean/Rc/Runtime.lean): an op acks (true/some) only after
  * its durability/delivery obligation is met; false/none = not done.
@@ -68,9 +69,43 @@
  *                          sockets (MSG_NOSIGNAL where available), full
  *                          write(2) loop on non-sockets (stdin pipes).
  *   rc_fd_close(fd:UInt32) : Bool        -- close(); also drops table entry
+ *   rc_os_spawn_pty(argv:Array String, cwd:String, envAdd:Array String,
+ *       cols,rows:UInt32) : Option UInt32 -- forkpty; winsize set before
+ *                          exec; master fd stored in the spawn table
+ *   rc_os_pty_fd(pid:UInt32) : Option UInt32 -- table PTY master fd
+ *   rc_pty_resize(pid,cols,rows:UInt32) : Bool -- TIOCSWINSZ on master
+ *   rc_sleep_ms(ms:UInt32) : Bool       -- nanosleep, EINTR-resumed
+ *   rc_poll_fd(fd,timeoutMs:UInt32) : Option Bool -- poll(2) POLLIN:
+ *                          some true=readable, some false=timeout,
+ *                          none=error/invalid fd
  *
- * Windows: all entry points are stubs returning false/none/empty.
- * TODO(phase-2): Job Objects + ConPTY + Winsock shim behind the same ABI.
+ * Platform notes for the pty/poll/sleep rows above (canonical
+ * signatures; Lean externs in Rc.RealFFI match):
+ *   rc_poll_fd Windows: sockets via WSAPoll; pipe read ends via
+ *                          PeekNamedPipe (broken pipe = EOF some true);
+ *                          a stdin-write synth -> none (POLLERR).
+ *   rc_sleep_ms: true iff the interval elapsed (POSIX nanosleep /
+ *                          Windows Sleep).
+ *   rc_os_spawn_pty Windows: ConPTY; cols/rows 0 may default to 80x24
+ *                          there. POSIX forkpty applies the winsize
+ *                          verbatim (clamped to 65535 per dimension).
+ *   rc_pty_resize: TIOCSWINSZ / ResizePseudoConsole; pid must be a
+ *                          live pty child.
+ *   rc_os_pty_fd Windows: the pty slot's stdout synth fd; read/write
+ *                          on any synth of that slot dispatch by
+ *                          direction (read->output pipe, write->input
+ *                          pipe), and closing it closes both ends.
+ *
+ * Windows: real implementations in rc_win32*.c behind this same ABI.
+ * HANDLE values are 64-bit but Lean fds are UInt32, so Windows NEVER
+ * truncates a handle into an fd: os_stdout_fd/os_stdin_fd return
+ * synthetic fds 1000 + slot*2 + (0=stdin, 1=stdout), socket_listen/
+ * socket_accept return 2000 + socket-table index, and read/write/
+ * close/poll resolve synthetics through the rc_win32*.c tables.
+ * POSIX passes real fds through unchanged. Windows signal semantics:
+ * kill_group ignores `sig` (TerminateProcess tree, exit code 1) and
+ * process_wait returns the raw GetExitCodeProcess code as-is (Windows
+ * has no signal-death exit concept; no -signum encoding).
  */
 #ifndef RC_SHIM_H
 #define RC_SHIM_H
@@ -209,5 +244,54 @@ lean_obj_res rc_socket_accept(uint32_t listenFd);
 lean_obj_res rc_socket_read(uint32_t fd, uint32_t maxBytes);
 lean_obj_res rc_socket_write(uint32_t fd, lean_obj_arg data);
 lean_obj_res rc_fd_close(uint32_t fd);
+lean_obj_res rc_os_spawn_pty(lean_obj_arg argv, lean_obj_arg cwd, lean_obj_arg envAdd,
+                             uint32_t cols, uint32_t rows);
+lean_obj_res rc_os_pty_fd(uint32_t pid);
+lean_obj_res rc_pty_resize(uint32_t pid, uint32_t cols, uint32_t rows);
+lean_obj_res rc_sleep_ms(uint32_t ms);
+lean_obj_res rc_poll_fd(uint32_t fd, uint32_t timeoutMs);
+
+/* Crypto externs (Rc.FFI @[extern] table; implemented in rc_crypto.c
+ * and rc_crypto_asym.c over OpenSSL EVP/libcrypto; link -lcrypto).
+ * ABI differs by Lean type: PURE externs return the bare result
+ * (ByteArray / Option ctor); PURE Bool-returning externs return a
+ * plain uint8_t 0/1 (Lean scalar ABI -- NOT a boxed object, see the
+ * rc_ffi_ed25519_verify declaration below); IO externs (now_ms,
+ * fresh_bytes) return lean_io_result_mk_ok(...). See FFI.lean for
+ * the per-function contracts (lengths, failure = empty/none/false).
+ *   rc_ffi_sha256(b:ByteArray) : ByteArray            -- 32 bytes
+ *   rc_ffi_sha512(b:ByteArray) : ByteArray            -- 64 bytes
+ *   rc_ffi_sha1(b:ByteArray) : ByteArray              -- 20 bytes
+ *   rc_ffi_ed25519_verify(pub,msg,sig:ByteArray) : Bool
+ *   rc_ffi_ed25519_sign(seed32,msg:ByteArray) : Option ByteArray
+ *   rc_ffi_ecdsa_p256_verify(point,digest,sig:ByteArray) : Bool
+ *       -- point 0x04||x||y (65), digest = SHA-256 of message, DER sig
+ *   rc_ffi_x25519_pub(scalar:ByteArray) : ByteArray   -- 32 -> 32
+ *   rc_ffi_x25519(scalar,pub:ByteArray) : ByteArray   -- 32,32 -> 32
+ *   rc_ffi_hkdf_sha256(salt,ikm,info:ByteArray, len:Nat) : ByteArray
+ *   rc_ffi_aes_gcm_seal(key,nonce,aad,pt:ByteArray) : Option ByteArray
+ *       -- some(ct||tag16) / none; key must be 32 bytes
+ *   rc_ffi_aes_gcm_open(key,nonce,aad,ct:ByteArray) : Option ByteArray
+ *   rc_ffi_now_ms(void) : IO Nat                      -- via io_result
+ *   rc_ffi_fresh_bytes(n:Nat) : IO ByteArray          -- via io_result
+ */
+lean_obj_res rc_ffi_sha256(lean_obj_arg b);
+lean_obj_res rc_ffi_sha512(lean_obj_arg b);
+lean_obj_res rc_ffi_sha1(lean_obj_arg b);
+uint8_t rc_ffi_ed25519_verify(lean_obj_arg pub, lean_obj_arg msg,
+                              lean_obj_arg sig);
+lean_obj_res rc_ffi_ed25519_sign(lean_obj_arg seed32, lean_obj_arg msg);
+uint8_t rc_ffi_ecdsa_p256_verify(lean_obj_arg point, lean_obj_arg digest,
+                                 lean_obj_arg sig);
+lean_obj_res rc_ffi_x25519_pub(lean_obj_arg scalar);
+lean_obj_res rc_ffi_x25519(lean_obj_arg scalar, lean_obj_arg pub);
+lean_obj_res rc_ffi_hkdf_sha256(lean_obj_arg salt, lean_obj_arg ikm,
+                                lean_obj_arg info, lean_obj_arg len);
+lean_obj_res rc_ffi_aes_gcm_seal(lean_obj_arg key, lean_obj_arg nonce,
+                                 lean_obj_arg aad, lean_obj_arg pt);
+lean_obj_res rc_ffi_aes_gcm_open(lean_obj_arg key, lean_obj_arg nonce,
+                                 lean_obj_arg aad, lean_obj_arg ct);
+lean_obj_res rc_ffi_now_ms(void);
+lean_obj_res rc_ffi_fresh_bytes(lean_obj_arg n);
 
 #endif /* RC_SHIM_H */

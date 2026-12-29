@@ -1,247 +1,172 @@
-import Rc.CliParser
-import Rc.Runtime
-import Rc.Step
-import Rc.RealShim
+import Rc.Cli
+import Rc.Exec
+import Rc.Server
 import Rc.RealFFI
-import Rc.ServerMain
+import Rc.FFI
+import Rc.Lease
+import Rc.Qr
+import Rc.Tui
+import Rc.TuiApp
+import Rc.Upgrade
 
 /-!
-Executable entry point (`rc`): parses argv with the total static table
-`Rc.CliParser.parseArgs` (no component-command fallback, ever) and dispatches
-on the typed `Command`. Exit convention: `main (args : List String) : IO UInt32`
-(Lake exe convention, cf. Lake's own `LakeMain.lean` in toolchain v4.36.0);
-`0` success, `1` parse/stub/shim failure, child exit code propagated for
-`execRun`. The lakefile declares `lean_exe rc` with `root := \`Main`
-(C-shim linking is not yet wired in Lake; see the lakefile comment).
+# Main: Single `rc` native binary (CLI + TUI + QR pair + daemon + `rc serve`)
 
-Dispatch coverage:
-- `version` → prints `rc-lean 0.1.0 (lean/native-runtime)`, exit 0.
-- `help [TOPIC]` → static command table (from the `CliParser.Command`
-  constructors), exit 0. Per-topic detail pages are not wired; a topic is
-  echoed above the same table.
-- `commandsList` → static command names, one per line, exit 0.
-- `execRun {device, argv}` → v1 UNLOCKED DEV PATH (see below).
-- `run (stateDir?)` → daemon skeleton (see below).
-- every other constructor → `<verb>: not yet wired in lean executable
-  (see lean/DELETION-MAP.md phase)` on stderr, exit 1. No fake success.
-- parse error → typed error text on stderr, exit 1.
-
-`execRun` scope (honest): grant/lock gating is NOT wired. The gated path is
-`Rc.Composition.trySpawn` (lock + owner + grant + replay claim) feeding
-`Rc.Runtime.runEffects`; it needs persisted lock/grant state files that do
-not exist yet, so wiring it is the next milestone. Until then `execRun`
-prints an `UNLOCKED DEV PATH` warning to stderr and spawns `argv` directly
-(locally — device routing is not wired either), pumps the child stdout fd to
-our stdout, waits, and exits with the child code. Never present this path
-as gated.
-
-Deviation from the coordinator sketch (evidence over spec): the sketch had
-`execRun` spawn via `ShimOps.spawnGroup` (plan `ShellExecutor.encodeArgv`)
-and then stream/wait via the pid-keyed `RealFFI.osStdoutFd`/`processWait`.
-The landed `Rc.RealShim.spawnGroup` returns `some group` and keeps the pid in
-a private table, and `ShimOps` exposes no wait/stdout-read op, so the pid is
-unreachable through `ShimOps` from here. `execRun` therefore spawns via
-`Rc.RealFFI.osSpawn` directly (same call `spawnGroup` makes internally) to
-keep the stream+wait+exit-code behavior. When Composition gating lands, the
-spawn must return to `spawnGroup`+`runEffects` and the shim layer must then
-expose wait/stdout by group (flagged unify gap).
-
-`run` scope (honest skeleton): best-effort create the state dir, take the
-per-state-dir singleton lock (`RealFFI.flockNb "<stateDir>/run.lock"`, default
-state dir `.rc-state`), then drive `Rc.Runtime.drive` over stdin events
-(`RealShim.stdinEventSource`, `String` chunks) with an identity step (state
-unchanged, no effects) until stdin EOF (`drained`). No real event/step wiring
-yet; fuel bounds are large finite counters so the loops are total, documented
-here rather than hidden.
-
-Landed sibling surface (verified against `Rc/RealShim.lean` and
-`Rc/RealFFI.lean` on disk, 2026-12-28):
-- `Rc.RealShim.mkRealShimOps (stateDir : String)
-  (sessionFd : String → IO (Option UInt32)) : IO Rc.Runtime.ShimOps`.
-  The second argument is the session-id → control-fd resolver for
-  `sendFrame`, NOT a process-wait function. Main passes `noSessions`
-  (`fun _ => pure none`): no control sessions in v1, `sendFrame` fails closed.
-- `Rc.RealShim.stdinEventSource : IO (Option String)` (event type `String`).
-- `Rc.RealFFI.flockNb : String → IO Bool`.
-- `Rc.RealFFI.osSpawn : Array String → String → Array String →
-  IO (Option UInt32)`; `osStdoutFd : UInt32 → IO (Option UInt32)`;
-  `processWait : UInt32 → IO (Option Int32)` (negative = killed by signal).
-- `Rc.RealFFI.socketRead : UInt32 → UInt32 → IO (Option ByteArray)`
-  (`none` on error; an empty `some` is also treated as EOF by the pump).
+Operational limits live strictly here at the deployment edge (overridable via
+environment variables) and are passed explicitly into the parametric formal core.
 -/
 namespace RcMain
 
-def versionText : String := "rc-lean 0.1.0 (lean/native-runtime)"
-
-def defaultStateDir : String := ".rc-state"
-
-/-- The closed verb table, mirroring `Rc.CliParser.Command` constructors. -/
-def commandTable : List (String × String) := [
-  ("run", "start the daemon (no positional), or run on a device: run DEVICE -- ARGV..."),
-  ("shell DEVICE", "interactive shell on DEVICE [--command CMD]"),
-  ("update", "update managed components"),
-  ("repair", "repair local state"),
-  ("doctor", "diagnose local state"),
-  ("upgrade [--force]", "upgrade the native kernel"),
-  ("logs [--follow] [--commands]", "show logs"),
-  ("ps [--watch] [--commands]", "list processes"),
-  ("login [--url URL]", "log in (passkey browser flow)"),
-  ("logout", "log out"),
-  ("devices", "list devices"),
-  ("device delete ID", "delete a device (alias: device-delete ID)"),
-  ("schedule list", "list schedules"),
-  ("schedule add DEVICE CRON -- ARGV...", "add a schedule"),
-  ("schedule remove ID", "remove a schedule"),
-  ("version", "print version (aliases: --version, -v)"),
-  ("help [TOPIC]", "print this help (aliases: --help, -h)"),
-  ("commands", "list command names"),
-]
-
-def commandsText : String :=
-  String.intercalate "\n" (commandTable.map Prod.fst) ++ "\n"
+def versionText : String := "rc-lean 0.21.0 (lean/native-runtime)"
 
 def helpText : String :=
-  "rc-lean - RC native-runtime executable (lean/native-runtime)\n\n"
-    ++ String.intercalate "\n"
-        (commandTable.map fun p => s!"  {p.1}\n      {p.2}")
-    ++ "\n  serve [PORT]\n      run the HTTP server (same binary; no separate rc-server)\n"
-    ++ "\n"
+  "rc - remote device control plane\n\n" ++
+  "  (no args)                       open terminal UI\n" ++
+  "  version                         print version\n" ++
+  "  help [TOPIC]                    print help\n" ++
+  "  commands                        list commands\n" ++
+  "  run [--state-dir DIR]           start node daemon\n" ++
+  "  run DEVICE -- ARGV...           run command on device\n" ++
+  "  pair [--url URL]                print pairing QR + URL\n" ++
+  "  tui [--state-dir DIR]           open terminal UI\n" ++
+  "  serve PORT [--public]           run server + browser TUI + MCP\n" ++
+  "  upgrade [--check]               check or install latest release\n" ++
+  "  doctor [--state-dir DIR]        check local state directory\n"
 
-def parseErrorText : Rc.CliParser.ParseError → String
-  | .missingArg name => s!"rc: missing argument: {name}"
-  | .unexpectedArg arg => s!"rc: unexpected argument: {arg}"
-  | .unknownFlag flag => s!"rc: unknown flag: {flag}"
-  | .unknownCommand name => s!"rc: unknown command: {name}"
+def commandsText : String :=
+  "version\nhelp\ncommands\nrun\npair\ntui\nserve\nupgrade\ndoctor\n"
 
-def notWired (verb : String) : IO UInt32 := do
-  IO.eprintln s!"{verb}: not yet wired in lean executable (see lean/DELETION-MAP.md phase)"
-  pure 1
+def envNat (name : String) (fallback : Nat) : IO Nat := do
+  match ← IO.getEnv name with
+  | some s => pure ((Rc.Cli.parseNatOpt s).getD fallback)
+  | none => pure fallback
 
-/-- No control sessions in v1: the `sessionFd` resolver injected into
-`mkRealShimOps` always fails closed, so `sendFrame` acks `false`. -/
-def noSessions (_ : String) : IO (Option UInt32) :=
-  pure none
+def envStr (name : String) (fallback : String) : IO String := do
+  match ← IO.getEnv name with
+  | some s => pure (if s.isEmpty then fallback else s)
+  | none => pure fallback
 
-/-- Exit code from `rc_process_wait`: `-signal` maps to `128 + signal`. -/
-def exitCodeOf (code : Int32) : UInt32 :=
-  let i := code.toInt
-  if i < 0 then (128 + (0 - i).toNat).toUInt32 else i.toNat.toUInt32
+def resolveStateDir : Option String → IO String
+  | some s => pure s
+  | none => envStr "RC_STATE_DIR" ".rc-state"
 
-def writeStdout (bs : ByteArray) : IO Unit := do
-  let out ← IO.getStdout
-  out.write bs
-  out.flush
+def ensureDir (dir : String) : IO Unit := do
+  try IO.FS.createDirAll dir catch _ => pure ()
 
-/-- Pump a child stdout fd to our stdout until EOF (`none`/empty read) or the
-chunk fuel bound is hit. Total by fuel; the bound (8192-byte chunks) is far
-above any smoke workload and is documented here, not hidden. -/
-def pumpFd (fd : UInt32) : Nat → IO Unit
-  | 0 => pure ()
-  | fuel + 1 => do
-      match ← Rc.RealFFI.socketRead fd 8192 with
-      | none => pure ()
-      | some bs =>
-          if bs.isEmpty then pure ()
-          else do
-            writeStdout bs
-            pumpFd fd fuel
-
-def pumpStdout (pid : UInt32) : IO Unit := do
-  match ← Rc.RealFFI.osStdoutFd pid with
-  | none => pure ()
-  | some fd => pumpFd fd 1000000
-
-/-- `execRun` v1 UNLOCKED DEV PATH: spawn `argv` directly via
-`Rc.RealFFI.osSpawn` (see module docstring for why not `ShimOps.spawnGroup`
-in v1), stream child stdout, wait, propagate the child exit code. Device
-routing is not wired: `argv` executes locally; `device` is context only. -/
-def execRun (device : String) (argv : List String) : IO UInt32 := do
-  IO.eprintln "rc: warning: UNLOCKED DEV PATH - grant/lock gating is NOT wired in this lean executable yet (Composition.trySpawn wiring is a later milestone); spawning argv directly, ungated"
-  match ← Rc.RealFFI.osSpawn argv.toArray "" #[] with
-  | none => do
-      IO.eprintln s!"rc: spawn failed for device {device}: {String.intercalate " " argv}"
-      pure 1
-  | some pid => do
-      pumpStdout pid
-      match ← Rc.RealFFI.processWait pid with
-      | none => do
-          IO.eprintln "rc: process wait failed (unknown or already-reaped child)"
-          pure 1
-      | some code => pure (exitCodeOf code)
-
-/-- Identity step for the daemon skeleton: state unchanged, no effects. -/
-def daemonStep : Rc.Step.StepFn Unit String :=
-  fun s _ => (s, ([] : List Rc.Effect))
-
-/-- Re-invoke fuel-bounded `Runtime.drive` until stdin drains (EOF -> exit 0),
-an effect batch aborts (exit 1), or the outer skeleton fuel bound is hit. -/
-def driveDaemon (ops : Rc.Runtime.ShimOps) : Nat → IO UInt32
-  | 0 => do
-      IO.eprintln "rc: run: drive fuel exhausted (daemon skeleton bound)"
-      pure 1
-  | fuel + 1 => do
-      match ← Rc.Runtime.drive daemonStep () ops Rc.RealShim.stdinEventSource 1024 with
-      | .drained _ => pure 0
-      | .fuelExhausted _ => driveDaemon ops fuel
-      | .aborted _ idx _ => do
-          IO.eprintln s!"rc: run: effect batch aborted at index {idx}"
-          pure 1
-
-/-- `run` daemon skeleton: singleton lock via `flockNb`, then the drive loop
-above. Lock failure (another `rc run` owns this state dir) exits 1. -/
-def runDaemon (stateDirOpt : Option String) : IO UInt32 := do
-  let stateDir := stateDirOpt.getD defaultStateDir
-  try IO.FS.createDirAll stateDir catch _ => pure ()
-  let locked ← Rc.RealFFI.flockNb (stateDir ++ "/run.lock")
-  if locked then do
-    IO.eprintln s!"rc: run: holding lock {stateDir}/run.lock (daemon skeleton: stdin events drive an identity step; no commands wired yet)"
-    let ops ← Rc.RealShim.mkRealShimOps stateDir noSessions
-    driveDaemon ops 100000
-  else do
-    IO.eprintln s!"rc: run: could not acquire lock {stateDir}/run.lock (another rc run owns this state dir, or the state dir is unavailable)"
-    pure 1
-
-def dispatch : Rc.CliParser.Command → IO UInt32
-  | .version => do
-      IO.println versionText
-      pure 0
-  | .help topic => do
-      match topic with
-      | none => IO.print helpText
-      | .some t => IO.print (s!"help topic: {t}\n\n" ++ helpText)
-      pure 0
-  | .commandsList => do
-      IO.print commandsText
-      pure 0
-  | .execRun device argv => execRun device argv
-  | .run stateDir => runDaemon stateDir
-  | .shell _ _ => notWired "shell"
-  | .update => notWired "update"
-  | .repair => notWired "repair"
-  | .doctor => notWired "doctor"
-  | .upgrade _ => notWired "upgrade"
-  | .logs _ _ => notWired "logs"
-  | .ps _ _ => notWired "ps"
-  | .login _ => notWired "login"
-  | .logout => notWired "logout"
-  | .devices => notWired "devices"
-  | .deviceDelete _ => notWired "device delete"
-  | .scheduleList => notWired "schedule list"
-  | .scheduleAdd _ _ _ => notWired "schedule add"
-  | .scheduleRemove _ => notWired "schedule remove"
-
-def runMain (args : List String) : IO UInt32 :=
-  match args with
-  | "serve" :: rest => serveMain rest
-  | _ =>
-    match Rc.CliParser.parseArgs args with
-    | .error e => do
-        IO.eprintln (parseErrorText e)
+def runDoctor (stateDir : String) : IO UInt32 := do
+  ensureDir stateDir
+  match ← Rc.RealFFI.statSnap stateDir with
+  | some st =>
+      if st.isDir then do
+        IO.println s!"doctor: ok (stateDir={stateDir})"
+        pure 0
+      else do
+        IO.eprintln s!"doctor: not a directory: {stateDir}"
         pure 1
-    | .ok cmd => dispatch cmd
+  | none => do
+      IO.eprintln s!"doctor: cannot stat {stateDir}"
+      pure 1
+
+def runPair (urlOpt : Option String) : IO UInt32 := do
+  let baseUrl ← match urlOpt with
+    | some u => pure u
+    | none => envStr "RC_URL" "http://127.0.0.1:8080"
+  let edPub ← Rc.FFI.freshBytes 32
+  let xPub ← Rc.FFI.freshBytes 32
+  let nonce ← Rc.FFI.freshBytes 16
+  let uri : Rc.Qr.PairUri := ⟨baseUrl, edPub, xPub, nonce, Rc.Cap.operator⟩
+  IO.print (Rc.Qr.renderPairCard uri)
+  pure 0
+
+def resolveHostName : IO String := do
+  match ← IO.getEnv "RC_NODE_NAME" with
+  | some s => if !s.isEmpty then return s
+  | none => pure ()
+  try
+    let out ← IO.Process.output { cmd := "hostname", args := #["-s"] }
+    let h := out.stdout.trimAscii.toString
+    if !h.isEmpty then return h
+  catch _ => pure ()
+  envStr "HOSTNAME" "local"
+
+def runTui (stateDir : String) : IO UInt32 := do
+  ensureDir stateDir
+  let nodeName ← resolveHostName
+  let pairUrl ← envStr "RC_URL" "http://127.0.0.1:8080"
+  let reattachMs ← envNat "RC_REATTACH_GRACE_MS" 60000
+  let termMs ← envNat "RC_TERM_GRACE_MS" 350
+  let maxRunMs ← envNat "RC_MAX_RUNTIME_MS" 1800000
+  let journalLim ← envNat "RC_JOURNAL_LIMIT" 262144
+  let readChunk ← envNat "RC_READ_CHUNK" 8192
+  let pol : Rc.Lease.LeasePolicy := ⟨⟨reattachMs⟩, ⟨termMs⟩, some ⟨maxRunMs⟩⟩
+  let lim := max 1 journalLim
+  Rc.TuiApp.run ⟨stateDir, nodeName, pairUrl, pol, lim, Nat.le_max_left 1 journalLim, readChunk⟩
+
+def dispatch : Rc.Cli.Command → IO UInt32
+  | .version => do IO.println versionText; pure 0
+  | .help topic => do
+      if let some t := topic then IO.println s!"help topic: {t}\n"
+      IO.print helpText
+      pure 0
+  | .commands => do IO.print commandsText; pure 0
+  | .serve port publicMode => do
+      let maxReq ← envNat "RC_MAX_REQ_BYTES" 65536
+      let cols ← envNat "RC_TUI_COLS" 100
+      let rows ← envNat "RC_TUI_ROWS" 28
+      let nodeName ← resolveHostName
+      let setupTok ← IO.getEnv "RC_SETUP_TOKEN"
+      let pubSignup := (← IO.getEnv "RC_PUBLIC_SIGNUP") == some "1"
+      let cerTtl ← envNat "RC_CEREMONY_TTL_MS" 300000
+      let sessTtl ← envNat "RC_SESSION_TTL_MS" 2592000000
+      let stepTtl ← envNat "RC_STEPUP_TTL_MS" 600000
+      let apiSkew ← envNat "RC_API_SKEW_MS" 60000
+      let accessTtl ← envNat "RC_OAUTH_ACCESS_TTL_MS" 3600000
+      let refreshTtl ← envNat "RC_OAUTH_REFRESH_TTL_MS" 2592000000
+      let resUrl ← envStr "RC_PUBLIC_URL" s!"http://127.0.0.1:{port}"
+      let dataDir ← envStr "RC_DATA_DIR" ".rc-data"
+      let journalLim ← envNat "RC_JOURNAL_LIMIT" 262144
+      let lim := max 1 journalLim
+      let authPol : Rc.Auth.AuthPolicy :=
+        ⟨⟨cerTtl⟩, ⟨sessTtl⟩, ⟨stepTtl⟩, ⟨apiSkew⟩, setupTok, pubSignup⟩
+      let oauthPol : Rc.OAuthMcp.OAuthPolicy :=
+        ⟨⟨cerTtl⟩, ⟨accessTtl⟩, ⟨refreshTtl⟩, resUrl⟩
+      Rc.Server.serve port maxReq cols rows dataDir nodeName publicMode authPol oauthPol lim (Nat.le_max_left 1 journalLim)
+  | .execRun device argv => do
+      let stateDir ← resolveStateDir none
+      ensureDir stateDir
+      let readChunk ← envNat "RC_READ_CHUNK" 65536
+      Rc.Exec.runOne stateDir device argv readChunk
+  | .daemon stateDirOpt => do
+      let stateDir ← resolveStateDir stateDirOpt
+      ensureDir stateDir
+      let locked ← Rc.RealFFI.flockNb (stateDir ++ "/run.lock")
+      if !locked then do
+        IO.eprintln s!"rc: run: could not acquire lock {stateDir}/run.lock"
+        pure 1
+      else do
+        let reattachMs ← envNat "RC_REATTACH_GRACE_MS" 60000
+        let termMs ← envNat "RC_TERM_GRACE_MS" 350
+        let maxRunMs ← envNat "RC_MAX_RUNTIME_MS" 1800000
+        let journalLim ← envNat "RC_JOURNAL_LIMIT" 262144
+        let readChunk ← envNat "RC_READ_CHUNK" 8192
+        let pol : Rc.Lease.LeasePolicy :=
+          ⟨⟨reattachMs⟩, ⟨termMs⟩, some ⟨maxRunMs⟩⟩
+        let lim := max 1 journalLim
+        let ref ← IO.mkRef ([] : List Rc.Exec.DaemonEntry)
+        IO.println "rc-daemon ready"
+        Rc.Exec.daemonLoop stateDir pol lim (Nat.le_max_left 1 journalLim) readChunk ref
+  | .pair urlOpt => runPair urlOpt
+  | .tui stateDirOpt => do
+      let stateDir ← resolveStateDir stateDirOpt
+      runTui stateDir
+  | .doctor stateDirOpt => do
+      let stateDir ← resolveStateDir stateDirOpt
+      runDoctor stateDir
+  | .upgrade checkOnly => Rc.Upgrade.runUpgrade checkOnly
 
 end RcMain
 
-/-- Lake exe entry point: `main (args : List String) : IO UInt32`. -/
 def main (args : List String) : IO UInt32 :=
-  RcMain.runMain args
+  match Rc.Cli.parseArgs args with
+  | .error e => do IO.eprintln (Rc.Cli.parseErrorText e); pure 1
+  | .ok cmd => RcMain.dispatch cmd

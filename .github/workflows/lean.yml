@@ -23,10 +23,11 @@ jobs:
         run: lake build Rc
       - name: Axiom gate (no sorry, allowlisted axioms only)
         run: sh lean/scripts/check-axioms.sh
-      - name: Build executable and smoke test
+      - name: Build executable, smoke test, and user journeys
         run: |
           sh lean/scripts/build-exe.sh
-          sh lean/scripts/smoke.sh
+          sh lean/scripts/smoke.sh dist/rc 18099
+          python3 lean/scripts/user-journeys.py dist/rc 18110
 
   web:
     name: web (typecheck, tests, client build)

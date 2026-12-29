@@ -1,0 +1,63 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: rc-linux-x86_64
+          - os: macos-15
+            asset: rc-darwin-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lean (pinned by lean/lean-toolchain)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "$(cat lean/lean-toolchain)"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Verify axioms and build native binary
+        run: |
+          sh scripts/check-source-size.sh
+          sh lean/scripts/check-axioms.sh
+          sh lean/scripts/build-exe.sh
+          sh lean/scripts/smoke.sh dist/rc 18099
+          cp dist/rc "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          chmod +x rc-*
+          sha256sum rc-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            release-assets/rc-* release-assets/SHA256SUMS \
+            --title "RC ${GITHUB_REF_NAME}" \
+            --generate-notes

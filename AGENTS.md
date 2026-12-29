@@ -4,14 +4,53 @@ Remote device control plane for OhRats Technologies.
 
 ## Lean supersession (2026-12-28)
 
-The canonical implementation is now the proven Lean core in `lean/`
-(70+ modules under `lean/Rc/`, single binary `rc` with `rc serve` for
-server mode, thin C shim in `lean/shim/`). The former Go + Wasmtime/WIT
-implementation has been deleted on branch `lean/native-runtime`;
-product invariants in the Rules below remain normative and are encoded
-as Lean types/theorems where they conflict with any surviving Go-era
-text, this section wins. Deletion order and remaining wiring gaps:
-`lean/DELETION-MAP.md`. Compile discipline: `lean/README.md`.
+The canonical implementation is the proven Lean core in `lean/`
+(layered modules under `lean/Rc/`, single binary `rc` with `rc serve`
+for server mode, thin C shim in `lean/shim/`). The former Go +
+Wasmtime/WIT implementation has been deleted on branch
+`lean/native-runtime`; product invariants in the Rules below remain
+normative and are encoded as Lean types/theorems. Where they conflict
+with surviving Go-era text, this section wins. Compile discipline:
+`lean/README.md`. Formal core skill: `.agents/skills/rc-formal-core/SKILL.md`.
+
+## Formalization discipline (Water principles)
+
+- **No hidden or heuristic constants:** never bake arbitrary numbers
+  (buffer sizes, timeouts, generation caps, window sizes, bloom-filter
+  dimensions, fuel caps) into core definitions or theorems. Every
+  parameter must be either (1) an architectural/protocol fact (e.g.,
+  SHA-256 = 32 bytes, Ed25519 = 32/64 bytes, AES-GCM nonce = 12 bytes,
+  RFC 6455 GUID, POSIX signal numbers), (2) provenly optimal, or
+  (3) universally quantified / passed in a proof-carrying `Config`
+  record supplied by the caller.
+- **Typestate over flat products + boolean flags:** make illegal states
+  unrepresentable by construction using phase-indexed sum types instead
+  of flat structs with `closed : Bool` or orthogonal `Option` fields
+  and post-hoc `Inv` predicates.
+- **No boolean blindness or duplicate authority types:** define one
+  capability semilattice (`Cap`) and one proof-carrying evidence type
+  (`Permit`). Never erase a verification proof into a `Bool` and
+  re-check it downstream, and never split credential IDs from their
+  public keys across separate snapshot views.
+- **Causal effect trees (`Prog`) over flat `List Effect`:** model every
+  side-effecting transition as a typed request-response `Prog` tree so
+  causal ordering (persist-before-spawn) is proved by structural
+  induction, failed effects never mutate pure state, and CLI/daemon/
+  server share one interpreter without bypassing the runtime.
+- **Optimal information representation:** keep pure time/offsets as
+  unbounded `Nat` separated into `MonoMs` (deadlines) and `WallMs`
+  (grant expiry), never duplicating `UInt64` saturation (`CAP`/`satAdd`)
+  inside pure math. Use per-grant monotonic sequence watermarks instead
+  of 1 MiB Bloom filters, run-length `ByteArray` journals instead of
+  `List (List UInt8)`, a bounds-safe 2D `Grid` cell buffer for TUI
+  rendering, and one provably injective `CanonicalCodec` for all
+  signed/hashed payloads.
+- **Full-surface completeness before deletion or merge:** never delete
+  an existing domain module until its replacement is wired end-to-end
+  with durable atomic persistence (`ServerStore`), passes
+  `check-axioms.sh`, `scripts/check-source-size.sh`, `build-exe.sh`,
+  `smoke.sh`, and a live server-restart persistence check. Keep UI/CLI
+  copy terse and free of redundant disclaimers.
 
 ## Rules
 

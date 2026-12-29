@@ -15,6 +15,7 @@ static inline lean_obj_res rc_some(lean_obj_arg v) {
     return lean_io_result_mk_ok(r);
 }
 static inline lean_obj_res rc_some_u32(uint32_t v) { return rc_some(lean_box_uint32(v)); }
+static inline lean_obj_res rc_some_bool(int b) { return rc_some(lean_box(b ? 1 : 0)); }
 static inline uint32_t rc_u32(lean_obj_arg a) { return a == NULL ? 0 : (uint32_t)lean_unbox_uint32(a); }
 static inline int rc_int(lean_obj_arg a) {
     uint32_t v = rc_u32(a);
@@ -38,3 +39,52 @@ static inline lean_obj_res rc_u32_array(const uint32_t * vals, size_t n) {
 
 /* Spawn-table hook used by rc_fd_close (defined in rc_spawn.c). */
 void rc_forget_fd(int fd);
+
+#if defined(_WIN32)
+/* Windows shared state for rc_win32*.c: the process slot table and the
+ * UTF-8->wide / cmdline / environment builders. winsock2.h MUST precede
+ * windows.h; WIN32_LEAN_AND_MEAN keeps windows.h from pulling winsock.h.
+ * _WIN32_WINNT 0x0A00 (Win10) gates ConPTY + FileAttributeTagInfo. */
+# ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN 1
+# endif
+# ifndef _WIN32_WINNT
+#  define _WIN32_WINNT 0x0A00
+# endif
+# include <winsock2.h>
+# include <windows.h>
+
+/* One spawned child. pid==0 marks a free slot. hCon is an HPCON stored
+ * as HANDLE (cast at ConPTY call sites) so this header needs no ConPTY
+ * typedefs; non-NULL only for rc_os_spawn_pty slots. */
+typedef struct {
+    DWORD pid;
+    HANDLE hProcess;
+    HANDLE hIn;   /* parent write end: stdin pipe / ConPTY input */
+    HANDLE hOut;  /* parent read end: stdout pipe / ConPTY output */
+    HANDLE hCon;
+    int isPty;
+} rc_win_slot;
+
+/* Synthetic-fd namespace (fd is UInt32 in Lean, a HANDLE is 64-bit):
+ * pipe fds are 1000 + slot*2 + (0=hIn, 1=hOut); socket fds (rc_win32_net.c)
+ * are 2000 + socket-table index. rc_socket_read/write/close, rc_poll_fd
+ * and rc_fd_close resolve synthetics through these helpers. */
+#define RC_WIN_PIPE_BASE 1000u /* synthetic pipe fds: base + slot*2 + which */
+rc_win_slot *rc_win_slot_table(void); /* rc_win32.c storage, for pty resize */
+int rc_win_slot_find(DWORD pid);
+int rc_win_slot_alloc(void); /* free index or -1; fields filled by caller */
+void rc_win_slot_release(int idx); /* closes conpty/pipes/process, zeroes */
+uint32_t rc_win_pipe_fd(int slot, int which);
+int rc_win_resolve_pipe_fd(uint32_t fd, HANDLE *out); /* 1 = pipe synth fd */
+/* PTY dispatch: either synth of a pty slot resolves by direction
+ * (want_write -> hIn, else hOut), mirroring POSIX single-master-fd IO.
+ * Returns 1 for pty slots (*out may be NULL if that end was closed). */
+int rc_win_pty_handle(uint32_t fd, int want_write, HANDLE *out);
+int rc_win_forget_pipe_fd(uint32_t fd); /* close+clear pipe end(s); 1 if found */
+
+/* rc_win32_build.c */
+wchar_t *rc_win_wide(const char *utf8); /* malloc'd, caller frees; NULL on OOM/error */
+int rc_win_build_cmdline(lean_obj_arg argv, wchar_t **out); /* quoted wide cmdline */
+int rc_win_build_env(lean_obj_arg envAdd, wchar_t **out); /* double-null env block */
+#endif /* _WIN32 */

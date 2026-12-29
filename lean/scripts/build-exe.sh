@@ -15,8 +15,26 @@ cd "$lean_dir"
 
 prefix=$(lean --print-prefix)
 mkdir -p .lake/build/ir .lake/build/bin
-for f in rc_durability rc_spawn rc_socket; do
+for f in rc_durability rc_spawn rc_socket rc_tty; do
   cc -O2 -I"$prefix/include" -c "shim/$f.c" -o ".lake/build/ir/$f.o"
+done
+# Crypto shim (Rc.FFI externs) needs OpenSSL libcrypto headers/libs:
+# system paths on Linux; on macOS the SDK ships neither, so probe the
+# usual Homebrew/MacPorts prefixes (/opt/homebrew, /usr/local, /opt/local).
+ossl_inc=""
+ossl_lib=""
+for d in /opt/homebrew /usr/local /opt/local; do
+  if [ -f "$d/include/openssl/evp.h" ]; then
+    ossl_inc="-I$d/include"
+    ossl_lib="-L$d/lib"
+    break
+  fi
+done
+for f in rc_crypto rc_crypto_asym; do
+  # -Wno-deprecated-declarations: rc_crypto_asym.c uses low-level
+  # ECDSA_do_verify (prehashed P-256 verify; no EVP one-shot exists).
+  cc -O2 -Wno-deprecated-declarations $ossl_inc -I"$prefix/include" \
+    -c "shim/$f.c" -o ".lake/build/ir/$f.o"
 done
 
 set +e
@@ -34,9 +52,12 @@ fi
 MACOSX_DEPLOYMENT_TARGET=99.0 "$prefix/bin/clang" \
   -o .lake/build/bin/rc @.lake/build/bin/rc.rsp \
   .lake/build/ir/rc_durability.o .lake/build/ir/rc_spawn.o \
-  .lake/build/ir/rc_socket.o
+  .lake/build/ir/rc_socket.o .lake/build/ir/rc_tty.o \
+  .lake/build/ir/rc_crypto.o .lake/build/ir/rc_crypto_asym.o \
+  $ossl_lib -lcrypto
 
 mkdir -p ../dist
+rm -f ../dist/rc ../dist/rc-server
 cp .lake/build/bin/rc ../dist/rc
 cp .lake/build/bin/rc ../dist/rc-server
 echo "build-exe: built dist/rc (+ dist/rc-server copy, same binary)"
