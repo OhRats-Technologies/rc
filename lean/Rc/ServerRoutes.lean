@@ -82,6 +82,8 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
       let body := Json.stringify (.obj [
         ("version", .str serverVersion),
         ("public", .bool st.publicMode),
+        ("publicSignup", .bool authPol.publicSignup),
+        ("setupTokenRequired", .bool authPol.setupToken.isSome),
         ("setupRequired", .bool st.auth.users.isEmpty),
         ("users", .num st.auth.users.length),
         ("locked", .bool (isLocked st.lock))])
@@ -162,7 +164,8 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
               let d' := Domain.deleteAccount st.domain uid
               ({ st with auth := a', domain := d' }, Http.jsonResponse 200 "{\"deleted\":true}")
           else
-            (st, Http.jsonResponse 200 (Json.stringify (.obj [("userId", .str uid)])))
+            let dn := (st.auth.users.find? fun u => decide (u.id = uid)).map (·.displayName) |>.getD uid
+            (st, Http.jsonResponse 200 (Json.stringify (.obj [("userId", .str uid), ("displayName", .str dn)])))
   | .apiWorkspaces =>
       match resolveUser authPol st now req with
       | none => (st, errJson 401 "unauthorized")
@@ -194,7 +197,9 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
                 | .ok d' => ({ st with domain := d' }, Http.jsonResponse 201 (Json.stringify (.obj [("id", .str dev.id)])))
           else
             let ds := Domain.devicesForUser st.domain uid
-            let arr := ds.map fun d => Json.Value.obj [("id", .str d.id), ("name", .str d.name), ("online", .bool d.online)]
+            let arr := ds.map fun d => Json.Value.obj [
+              ("id", .str d.id), ("workspaceId", .str d.workspaceId),
+              ("name", .str d.name), ("platform", .str d.platform), ("online", .bool d.online)]
             (st, Http.jsonResponse 200 (Json.stringify (.obj [("devices", .arr arr)])))
   | .apiDevice devId =>
       match resolveUser authPol st now req with

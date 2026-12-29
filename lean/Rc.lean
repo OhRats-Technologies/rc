@@ -29,6 +29,8 @@ import Rc.Http
 import Rc.Cli
 import Rc.Upgrade
 import Rc.Exec
+import Rc.ServerWebCss
+import Rc.ServerWebJs
 import Rc.ServerWeb
 import Rc.ServerRoutes
 import Rc.ServerStore
