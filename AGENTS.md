@@ -2,6 +2,17 @@
 
 Remote device control plane for OhRats Technologies.
 
+## Lean supersession (2026-12-28)
+
+The canonical implementation is now the proven Lean core in `lean/`
+(70+ modules under `lean/Rc/`, single binary `rc` with `rc serve` for
+server mode, thin C shim in `lean/shim/`). The former Go + Wasmtime/WIT
+implementation has been deleted on branch `lean/native-runtime`;
+product invariants in the Rules below remain normative and are encoded
+as Lean types/theorems where they conflict with any surviving Go-era
+text, this section wins. Deletion order and remaining wiring gaps:
+`lean/DELETION-MAP.md`. Compile discipline: `lean/README.md`.
+
 ## Rules
 
 - Keep the control plane small and observable.

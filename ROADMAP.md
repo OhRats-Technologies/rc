@@ -202,3 +202,14 @@ The Go packages replace the Rust implementation at the library level. These prod
 - [x] Run the browser product E2E against the authenticated WebSocket control path.
 - [x] Enable and pass the Windows product E2E on a Windows runner, including encrypted browser control and process exit over the control pipe.
 - [x] Extend `tests/integration/` to cover API credentials, authority, device/workspace stores, events, identity/passkeys, keys, mesh policy, packages (catalog/list), sessions, storage, updater, and shell, including kernel-host invocation of each control-authority fixture domain.
+
+## Lean Runtime (supersedes Go/Wasm implementation above)
+
+- [x] Scaffold Lake project, FFI axiom boundary, Effect vocabulary (lean/native-runtime).
+- [x] Port all decision state machines to proven Lean total functions (70+ modules: lock, grants, leases, journal, replay, scheduler, control session, protocol, diagnostics, auth, policies, parsers/codecs, composition gate).
+- [x] Executable integration: single `rc` binary (CliParser dispatch, RealShim ops, C shim), `rc serve` server mode from the same binary; smoke-tested version/execRun/healthz.
+- [x] Delete superseded Go/Wasm code (pkg/, cmd/, components/, wit/, profiles/, Go tests/fixtures, component tooling) per lean/DELETION-MAP.md; Lean-only CI/Docker/installers.
+- [ ] Wire Composition spawn gate + persisted RC Lock into `rc run`/`execRun` (remove UNLOCKED dev path banner).
+- [ ] Server domain handlers beyond health/status (auth extraction, device/workspace/process routes) replacing 501 stubs.
+- [ ] Windows shim parity (Job Objects/ConPTY/DACL readback) behind the same RealFFI ABI.
+- [ ] TODO proof burndown across modules (see each module docstring: journal InvSat adoption, codec injectivity composites, scheduler/calendar agreement, pubkey-join provenance).

@@ -20,15 +20,20 @@ supports it.
 curl -fsSL https://rc.ohrats.party/install.sh | sh
 ```
 
-For a Node, generate an enrollment command from **Devices → Enroll device**.
+The single `rc` binary is built from the proven Lean core in `lean/`
+(server mode included):
 
 ```sh
-rc login --url https://rc.ohrats.party
-rc devices
-rc shell DEVICE
-rc run DEVICE -- uname -a
-rc update
-rc upgrade
+rc version
+rc run dev -- uname -a   # local exec path (gated spawn wiring in progress)
+rc serve [PORT]          # HTTP server (same binary)
+```
+
+Build from source (Lean 4.36 via elan, see `lean/lean-toolchain`):
+
+```sh
+bun install --frozen-lockfile && bun run build   # web client + rc binary
+sh lean/scripts/smoke.sh                          # version/exec/serve smoke
 ```
 
 Licensed under the [GNU AGPL v3](LICENSE).

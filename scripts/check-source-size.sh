@@ -4,13 +4,13 @@ set -eu
 limit="${RC_SOURCE_LINE_LIMIT:-300}"
 
 violations="$(
-  for directory in web scripts components wit pkg cmd; do
+  for directory in web scripts lean public; do
     [ -d "$directory" ] || continue
     find "$directory" \
       -type f \
-      \( -name '*.ts' -o -name '*.tsx' -o -name '*.wit' -o -name '*.go' \) \
-      ! -name 'wit_exports.go' \
-      ! -name '*wit_bindings.go' \
+      \( -name '*.ts' -o -name '*.tsx' -o -name '*.lean' -o -name '*.c' -o -name '*.h' -o -name '*.sh' -o -name '*.ps1' \) \
+      ! -path '*/.lake/*' \
+      ! -path '*/node_modules/*' \
       -exec wc -l {} +
   done | awk -v limit="$limit" '$2 != "total" && $1 > limit { print $1 " " $2 }'
 )"

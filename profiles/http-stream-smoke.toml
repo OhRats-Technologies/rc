@@ -1,4 +1,0 @@
-schema = 1
-[profile]
-id = "ohrats:http-stream-smoke"
-components = ["http-stream-finite", "http-stream-fixture"]

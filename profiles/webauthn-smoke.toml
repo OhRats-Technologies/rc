@@ -1,8 +1,0 @@
-schema = 1
-
-[profile]
-id = "ohrats:webauthn-smoke"
-components = [
-  "webauthn-es256",
-  "webauthn-fixture",
-]

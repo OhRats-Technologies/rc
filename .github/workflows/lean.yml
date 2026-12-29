@@ -1,0 +1,48 @@
+name: lean
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lean:
+    name: lean (build, axioms, smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lean (pinned by lean/lean-toolchain)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "$(cat lean/lean-toolchain)"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build Lean core
+        working-directory: lean
+        run: lake build Rc
+      - name: Axiom gate (no sorry, allowlisted axioms only)
+        run: sh lean/scripts/check-axioms.sh
+      - name: Build executable and smoke test
+        run: |
+          sh lean/scripts/build-exe.sh
+          sh lean/scripts/smoke.sh
+
+  web:
+    name: web (typecheck, tests, client build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test:web
+      - run: bun run build:client
+
+  hygiene:
+    name: hygiene (source size, doc links)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh scripts/check-source-size.sh
+      - run: python3 scripts/check-doc-links.py
