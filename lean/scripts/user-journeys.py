@@ -94,17 +94,20 @@ def make_p256_and_cbor_attestation(cred_id: bytes):
     return key_pem, att_obj
 
 
+OPENSSL = next((p for p in ("/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl") if os.path.exists(p)), "openssl")
+
+
 def p256_sign(key_pem: str, msg: bytes) -> bytes:
-    p = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key_pem],
+    p = subprocess.run([OPENSSL, "dgst", "-sha256", "-sign", key_pem],
                        input=msg, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
     return p.stdout
 
 
 def make_ed25519_keypair():
     pem = os.path.join(DATA_DIR, "ed25519.pem")
-    subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", pem],
+    subprocess.run([OPENSSL, "genpkey", "-algorithm", "ED25519", "-out", pem],
                    check=True, stderr=subprocess.DEVNULL)
-    der = subprocess.check_output(["openssl", "pkey", "-in", pem, "-pubout", "-outform", "DER"],
+    der = subprocess.check_output([OPENSSL, "pkey", "-in", pem, "-pubout", "-outform", "DER"],
                                   stderr=subprocess.DEVNULL)
     return pem, der[-32:]
 
@@ -113,7 +116,7 @@ def ed25519_sign(pem: str, msg: bytes) -> bytes:
     tmp = os.path.join(DATA_DIR, "msg.bin")
     with open(tmp, "wb") as f:
         f.write(msg)
-    sig = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-inkey", pem, "-rawin", "-in", tmp],
+    sig = subprocess.check_output([OPENSSL, "pkeyutl", "-sign", "-inkey", pem, "-rawin", "-in", tmp],
                                   stderr=subprocess.DEVNULL)
     return sig
 
