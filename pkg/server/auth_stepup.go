@@ -88,7 +88,7 @@ func (s *Server) handleStepUpVerify(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusUnauthorized, "passkey verification failed")
 		return
 	}
-	token, expires, err := s.auth.IssueSession(user.ID, "5m")
+	token, expires, err := s.auth.IssueStepUpSession(user.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

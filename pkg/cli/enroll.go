@@ -133,6 +133,7 @@ func runEnrollQR(ctx context.Context, server, name, dir string) error {
 }
 
 func finishEnroll(dir, server, name string, st *node.NodeState) error {
+	_ = os.Remove(node.LockPath(dir))
 	if err := node.SaveState(dir, st); err != nil {
 		return fmt.Errorf("failed to save state: %w", err)
 	}

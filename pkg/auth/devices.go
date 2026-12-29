@@ -136,10 +136,23 @@ func (s *Store) RevokeDevice(id string) error {
 
 // DeviceRevoked reports whether a device ID has a revocation tombstone.
 func (s *Store) DeviceRevoked(id string) (bool, error) {
-	var count int
+	_, ok, err := s.RevokedDeviceIdentity(id)
+	return ok, err
+}
+
+// RevokedDeviceIdentity returns the Ed25519 identity public key recorded on a
+// revoked device tombstone so the server can authenticate 410 Gone responses.
+func (s *Store) RevokedDeviceIdentity(id string) (string, bool, error) {
+	var identity string
 	err := s.db.QueryRowContext(context.Background(),
-		`SELECT COUNT(*) FROM revoked_devices WHERE id = ?;`, id).Scan(&count)
-	return count > 0, err
+		`SELECT identity_public_key FROM revoked_devices WHERE id = ?;`, id).Scan(&identity)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return identity, true, nil
 }
 
 // RevokedDevices lists every tombstone, used by tests and diagnostics.

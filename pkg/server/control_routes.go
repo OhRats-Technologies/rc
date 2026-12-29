@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -141,7 +140,7 @@ func (s *Server) handleControlPipe(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusNotFound, "control session unavailable")
 		return
 	}
-	if apiKeyID == "" && !sameOrigin(req) {
+	if apiKeyID == "" && !s.sameOriginWebSocket(req) {
 		writeError(w, http.StatusForbidden, "control session origin mismatch")
 		return
 	}
@@ -233,21 +232,6 @@ func controlIdentity(req *http.Request) (string, string, bool) {
 		return user.ID, "", true
 	}
 	return "", "", false
-}
-
-// sameOrigin rejects cookie-authenticated WebSocket upgrades from another
-// site. Non-browser clients that authenticate with a signed API key do not
-// send Origin and are handled by the caller.
-func sameOrigin(req *http.Request) bool {
-	origin := strings.TrimSpace(req.Header.Get("Origin"))
-	if origin == "" {
-		return true
-	}
-	parsed, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	return strings.EqualFold(parsed.Host, req.Host)
 }
 
 func validControlID(value string) bool {

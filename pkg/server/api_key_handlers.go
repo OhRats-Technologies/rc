@@ -119,11 +119,10 @@ func (s *Server) consumeStepUp(req *http.Request, userID string) error {
 	if err != nil || cookie.Value == "" {
 		return errors.New("step-up required")
 	}
-	session, err := s.auth.LookupSession(cookie.Value)
-	if err != nil || session.UserID != userID {
+	if err := s.auth.ConsumeStepUpSession(cookie.Value, userID); err != nil {
 		return errors.New("step-up required")
 	}
-	return s.auth.RevokeSession(cookie.Value)
+	return nil
 }
 
 func newAPIKeyID() string {

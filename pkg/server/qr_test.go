@@ -24,7 +24,7 @@ func seedQRUser(t *testing.T, srv *Server) (string, string, *http.Cookie, *http.
 	if err != nil {
 		t.Fatal(err)
 	}
-	stepToken, _, err := srv.auth.IssueSession(user.ID, "5m")
+	stepToken, _, err := srv.auth.IssueStepUpSession(user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestQRLoginEndToEndAndSecurityChecks(t *testing.T) {
 	}
 
 	// Fresh step-up + matching code approves.
-	freshStep, _, _ := srv.auth.IssueSession(userID, "5m")
+	freshStep, _, _ := srv.auth.IssueStepUpSession(userID)
 	res, raw = postJSONAuth(t, ts.URL+"/api/v1/auth/qr/login/"+started.ID+"/approve", approveBody, nil, [2]string{"Cookie", sess.Name + "=" + sess.Value + "; " + stepUpCookieName + "=" + freshStep})
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("approve = %d: %s", res.StatusCode, raw)

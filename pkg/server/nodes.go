@@ -49,25 +49,42 @@ func (r *DeviceRegistry) verifyNode(req *http.Request, body []byte) (*Registered
 		return nil, errors.New("stale Node timestamp")
 	}
 
-	r.mu.Lock()
+	payload := crypto.NodeHttpPayload(deviceID, timestamp, nonce, req.Method, req.URL.RequestURI(), body)
+
+	r.mu.RLock()
 	device, ok := r.devices[deviceID]
 	if !ok {
-		r.mu.Unlock()
-		return nil, r.unknownNode(deviceID)
+		r.mu.RUnlock()
+		return nil, r.unknownNode(deviceID, signature, payload)
 	}
-	r.pruneNoncesLocked()
+	identityKey := device.IdentityPublicKey
 	key := deviceID + "\x00" + nonce
+	_, replayed := r.nonces[key]
+	r.mu.RUnlock()
+	if replayed {
+		return nil, errors.New("replayed Node request")
+	}
+
+	if err := crypto.VerifyNodeHttp(identityKey, signature, payload); err != nil {
+		return nil, errors.New("invalid Node signature")
+	}
+
+	r.mu.Lock()
+	r.pruneNoncesLocked()
 	if _, replayed := r.nonces[key]; replayed {
 		r.mu.Unlock()
 		return nil, errors.New("replayed Node request")
 	}
+	if len(r.nonces) >= 50000 {
+		for k := range r.nonces {
+			delete(r.nonces, k)
+			if len(r.nonces) < 40000 {
+				break
+			}
+		}
+	}
 	r.nonces[key] = time.Now()
 	r.mu.Unlock()
-
-	payload := crypto.NodeHttpPayload(deviceID, timestamp, nonce, req.Method, req.URL.RequestURI(), body)
-	if err := crypto.VerifyNodeHttp(device.IdentityPublicKey, signature, payload); err != nil {
-		return nil, errors.New("invalid Node signature")
-	}
 	return device, nil
 }
 
@@ -82,10 +99,12 @@ func nodeAuthStatus(err error) int {
 	return http.StatusUnauthorized
 }
 
-func (r *DeviceRegistry) unknownNode(deviceID string) error {
+func (r *DeviceRegistry) unknownNode(deviceID, signature, payload string) error {
 	if r.store != nil {
-		if revoked, err := r.store.DeviceRevoked(deviceID); err == nil && revoked {
-			return errNodeRevoked
+		if identityKey, revoked, err := r.store.RevokedDeviceIdentity(deviceID); err == nil && revoked && identityKey != "" {
+			if crypto.VerifyNodeHttp(identityKey, signature, payload) == nil {
+				return errNodeRevoked
+			}
 		}
 	}
 	return errors.New("unknown Node")

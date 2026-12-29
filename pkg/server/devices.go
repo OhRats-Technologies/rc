@@ -25,6 +25,8 @@ type DeviceRegistry struct {
 	Consume func(string) (string, error)
 	// isConnected reports whether a device currently holds a live control WebSocket.
 	isConnected func(string) bool
+	// onRemove tears down live Node and control sessions after durable revocation.
+	onRemove func(string)
 	// store persists devices; nil keeps the registry in memory only.
 	store *authstore.Store
 }

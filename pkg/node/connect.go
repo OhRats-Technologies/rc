@@ -166,12 +166,15 @@ func runControlOnce(ctx context.Context, server, stateDir string, state *NodeSta
 			serverKeepalive = true
 		case "lock_bootstrap":
 			if message.Snapshot != "" {
+				beforeHash, _ := LockMetadata(stateDir)
 				if err := BootstrapLock(stateDir, message.Snapshot, server); err != nil {
 					logf("lock bootstrap: " + err.Error())
-				} else {
+				} else if beforeHash == "" {
 					logf("RC Lock bootstrapped")
-					if snapshot, err := ValidateSnapshot(message.Snapshot); err == nil {
-						hosted.AuthorityChanged(snapshot)
+					if lock, err := LoadLock(stateDir); err == nil {
+						if snapshot, err := ValidateSnapshot(lock.Snapshot); err == nil {
+							hosted.AuthorityChanged(snapshot)
+						}
 					}
 					if control != nil {
 						control.CloseAllSessions()

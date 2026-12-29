@@ -93,19 +93,14 @@ func LoadLock(dir string) (*protocol.LockState, error) {
 
 func BootstrapLock(dir, snapshot, server string) error {
 	path := LockPath(dir)
-	nextSnap, err := ValidateSnapshot(snapshot)
-	if err != nil {
-		return err
-	}
 	if _, err := os.Stat(path); err == nil {
-		existing, err := LoadLock(dir)
-		if err != nil {
+		if _, err := LoadLock(dir); err != nil {
 			return ErrLockCorrupt
 		}
-		existingSnap, err := ValidateSnapshot(existing.Snapshot)
-		if err == nil && existingSnap.WorkspaceID == nextSnap.WorkspaceID {
-			return nil
-		}
+		return nil
+	}
+	if _, err := ValidateSnapshot(snapshot); err != nil {
+		return err
 	}
 	parsed, err := url.Parse(server)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {

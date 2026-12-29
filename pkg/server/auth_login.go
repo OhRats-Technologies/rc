@@ -23,13 +23,13 @@ func (s *Server) handleLoginOptions(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	ids := make([][]byte, 0, len(passkeys))
-	for _, passkey := range passkeys {
-		ids = append(ids, passkey.CredentialID)
-	}
-	challenge, options, err := webauthn.RequestOptions(ids, rp)
-	if err != nil {
+	if len(passkeys) == 0 {
 		writeError(w, http.StatusUnauthorized, "No passkey is registered yet. Complete RC setup first.")
+		return
+	}
+	challenge, options, err := webauthn.DiscoverableRequestOptions(rp)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	state, err := stateFor(challenge, rp, "")
@@ -89,7 +89,11 @@ func (s *Server) handleLoginVerify(w http.ResponseWriter, req *http.Request) {
 	_ = s.auth.UpdatePasskeyLastUsed(passkey.ID, time.Now())
 	lifetime := "30d"
 	if input.Lifetime != nil {
-		lifetime = *input.Lifetime
+		lifetime = normalizeQRLoginLifetime(*input.Lifetime)
+		if lifetime == "" {
+			writeError(w, http.StatusBadRequest, "invalid session lifetime")
+			return
+		}
 	}
 	s.finishSession(w, req, passkey.UserID, lifetime, http.StatusOK)
 }

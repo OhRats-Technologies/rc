@@ -36,6 +36,10 @@ func (s *Server) handleQREnrollStart(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusNotFound, "QR enrollment is unavailable")
 		return
 	}
+	if !s.qrStartLim.Allow(req, s.cfg.TrustProxy) {
+		writeError(w, http.StatusTooManyRequests, "too many QR enrollment requests")
+		return
+	}
 	var input qrEnrollPayload
 	if err := decodeJSON(req, &input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request")
@@ -237,7 +241,24 @@ func (s *Server) handleQREnrollDeny(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	if err := s.auth.DenyQRRequest(req.PathValue("id"), authstore.QRKindEnroll); err != nil {
+	var input struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	id := req.PathValue("id")
+	pairing, err := s.auth.LookupQRRequest(id, authstore.QRKindEnroll)
+	if err != nil || pairing.State != authstore.QRStatePending {
+		writeError(w, http.StatusGone, "QR enrollment request expired or already used")
+		return
+	}
+	if !qrCodeMatches(pairing.VerificationCode, input.Code) {
+		writeError(w, http.StatusBadRequest, "verification code does not match")
+		return
+	}
+	if err := s.auth.DenyQRRequest(id, authstore.QRKindEnroll); err != nil {
 		writeError(w, http.StatusGone, "QR enrollment request expired or already used")
 		return
 	}

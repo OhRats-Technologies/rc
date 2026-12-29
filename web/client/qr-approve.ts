@@ -98,7 +98,7 @@ denyButton.addEventListener("click", async () => {
     const endpoint = kind === "enroll"
       ? `/api/v1/node/enroll/qr/${encodeURIComponent(id)}/deny`
       : `/api/v1/auth/qr/login/${encodeURIComponent(id)}/deny`;
-    await api(endpoint, { method: "POST", body: "{}" });
+    await api(endpoint, { method: "POST", body: JSON.stringify({ code }) });
     showDone("Request denied. You can close this tab.");
   } catch (error) {
     showError(error);

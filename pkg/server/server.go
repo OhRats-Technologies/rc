@@ -46,8 +46,10 @@ type Server struct {
 	control    *controlHub
 	processes  *processHub
 	assetVer   string
-	stopReaper chan struct{}
-	reapOnce   sync.Once
+	stopReaper  chan struct{}
+	reapOnce    sync.Once
+	oauthRegLim *ipRateLimiter
+	qrStartLim  *ipRateLimiter
 
 	mu         sync.RWMutex
 	listenAddr string
@@ -76,8 +78,10 @@ func New(cfg Config) *Server {
 		events:     events,
 		mcp:        mcp,
 		nodes:      nodes,
-		assetVer:   computeAssetVersion(cfg.AssetsDir),
-		stopReaper: make(chan struct{}),
+		assetVer:    computeAssetVersion(cfg.AssetsDir),
+		stopReaper:  make(chan struct{}),
+		oauthRegLim: newIPRateLimiter(30, time.Minute),
+		qrStartLim:  newIPRateLimiter(30, time.Minute),
 	}
 	go s.runPresenceReaper()
 	s.control = newControlHub()
@@ -86,6 +90,10 @@ func New(cfg Config) *Server {
 	nodes.onHello = s.handleNodeHello
 	nodes.onLock = s.handleNodeLockState
 	s.control.wire(nodes)
+	reg.onRemove = func(deviceID string) {
+		s.nodes.Disconnect(deviceID)
+		s.control.releaseDevice(deviceID)
+	}
 	nodes.onControlClosed = func(deviceID, sessionID string) {
 		session, ok := s.control.get(sessionID)
 		if ok && session.DeviceID == deviceID {
@@ -224,7 +232,7 @@ func New(cfg Config) *Server {
 
 	s.httpSrv = &http.Server{
 		Addr:         cfg.Addr,
-		Handler:      mux,
+		Handler:      s.enforceCookieCSRF(mux),
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 90 * time.Second,
 	}

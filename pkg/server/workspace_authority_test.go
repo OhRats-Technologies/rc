@@ -30,7 +30,7 @@ func workspaceTestCookie(t *testing.T, srv *Server, userID string) *http.Cookie 
 
 func workspaceStepUpCookie(t *testing.T, srv *Server, userID string) *http.Cookie {
 	t.Helper()
-	session, _, err := srv.auth.IssueSession(userID, "5m")
+	session, _, err := srv.auth.IssueStepUpSession(userID)
 	if err != nil {
 		t.Fatal(err)
 	}

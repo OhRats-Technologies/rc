@@ -29,7 +29,16 @@ func (s *Store) DeleteAccount(userID string) ([]string, error) {
 			return err
 		}
 		rows, err := tx.QueryContext(context.Background(),
-			`SELECT workspace_id FROM workspace_members WHERE user_id = ? AND role = 'owner' ORDER BY workspace_id;`,
+			`SELECT wm.workspace_id
+			 FROM workspace_members wm
+			 WHERE wm.user_id = ? AND wm.role = 'owner'
+			   AND NOT EXISTS (
+			     SELECT 1 FROM workspace_members other
+			     WHERE other.workspace_id = wm.workspace_id
+			       AND other.role = 'owner'
+			       AND other.user_id <> wm.user_id
+			   )
+			 ORDER BY wm.workspace_id;`,
 			userID)
 		if err != nil {
 			return err

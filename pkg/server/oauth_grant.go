@@ -150,19 +150,19 @@ func (s *Server) handleOAuthApproveGrant(w http.ResponseWriter, req *http.Reques
 	if payload.ExpiresAt != 0 {
 		expires = time.UnixMilli(payload.ExpiresAt).UTC()
 	}
+	consumed, err := s.auth.TakeOAuthRequest(input.RequestID, user.ID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "MCP authorization expired")
+		return
+	}
 	if err := s.auth.PutMcpGrant(authstore.McpGrantRecord{
-		ID: payload.ID, UserID: user.ID, ClientID: request.ClientID, Name: client.Name,
+		ID: payload.ID, UserID: user.ID, ClientID: consumed.ClientID, Name: client.Name,
 		Grant: request.PreparedGrant, Signature: input.Signature,
 		ControlClientID: input.ControlClientID, CredentialID: proof.CredentialID,
 		ControlGrant: proof.Grant, ControlAssertion: proof.Assertion,
 		CreatedAt: time.Now().UTC(), ExpiresAt: expires,
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "MCP grant could not be stored")
-		return
-	}
-	consumed, err := s.auth.TakeOAuthRequest(input.RequestID, user.ID)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "MCP authorization expired")
 		return
 	}
 	code, err := s.auth.IssueOAuthCode(consumed.ClientID, user.ID, consumed.RedirectURI,
@@ -203,10 +203,12 @@ func (s *Server) handleOAuthSwitchAccount(w http.ResponseWriter, req *http.Reque
 		return
 	}
 	_ = s.auth.DeleteOAuthRequest(input.RequestID, user.ID)
-	if session, err := req.Cookie(sessionCookieName); err == nil {
-		_ = s.auth.RevokeSession(session.Value)
+	for _, name := range []string{sessionCookieName, stepUpCookieName} {
+		if cookie, err := req.Cookie(name); err == nil && cookie.Value != "" {
+			_ = s.auth.RevokeSession(cookie.Value)
+		}
+		clearSessionCookie(w, name)
 	}
-	clearSessionCookie(w, sessionCookieName)
 	next := "/oauth/authorize?" + url.Values{
 		"client_id": {request.ClientID}, "redirect_uri": {request.RedirectURI},
 		"state": {request.State}, "response_type": {"code"},

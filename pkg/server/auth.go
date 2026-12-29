@@ -196,9 +196,7 @@ func (s *Server) handleMe(w http.ResponseWriter, req *http.Request) {
 	}
 	stepUp := false
 	if cookie, err := req.Cookie(stepUpCookieName); err == nil && cookie.Value != "" {
-		if _, err := s.auth.LookupSession(cookie.Value); err == nil {
-			stepUp = true
-		}
+		stepUp = s.auth.HasStepUpSession(cookie.Value, user.ID)
 	}
 	memberships, err := s.auth.WorkspacesForUser(user.ID)
 	if err != nil {

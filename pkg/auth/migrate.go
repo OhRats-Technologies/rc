@@ -38,6 +38,8 @@ func (s *Store) migrate() error {
 		// Schema 5 adds workspace invites and durable workspace audit events.
 	case version == 5:
 		// Schema 6 adds single-use QR login and enrollment pairing requests.
+	case version == 6:
+		// Schema 7 separates regular sessions from single-use passkey step-up tokens.
 	default:
 		return fmt.Errorf("unsupported database schema version %d (expected %d)", version, schemaVersion)
 	}
@@ -55,6 +57,7 @@ func (s *Store) migrate() error {
 		{"oauth_codes", "grant_id", "TEXT NOT NULL DEFAULT ''"},
 		{"oauth_requests", "prepared_grant", "TEXT NOT NULL DEFAULT ''"},
 		{"oauth_tokens", "grant_id", "TEXT NOT NULL DEFAULT ''"},
+		{"sessions", "kind", "TEXT NOT NULL DEFAULT 'session'"},
 	} {
 		if err := s.ensureColumn(ctx, column.table, column.name, column.definition); err != nil {
 			return err

@@ -112,11 +112,11 @@ func seedDomainServer(t *testing.T) (string, *authstore.User, *authstore.User, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	roleStep, _, err := store.IssueSession(owner.ID, "5m")
+	roleStep, _, err := store.IssueStepUpSession(owner.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	removeStep, _, err := store.IssueSession(owner.ID, "5m")
+	removeStep, _, err := store.IssueStepUpSession(owner.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

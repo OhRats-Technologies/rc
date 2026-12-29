@@ -28,6 +28,7 @@ var (
 	ErrInvalidLifetime         = errors.New("auth: session lifetime is invalid")
 
 	ErrOAuthClientNotFound   = errors.New("auth: oauth client not found")
+	ErrOAuthClientLimit      = errors.New("auth: oauth client limit reached")
 	ErrOAuthInvalidClient    = errors.New("auth: oauth client metadata is invalid")
 	ErrOAuthInvalidRedirect  = errors.New("auth: oauth redirect URI is invalid")
 	ErrOAuthInvalidGrant     = errors.New("auth: oauth grant is invalid")

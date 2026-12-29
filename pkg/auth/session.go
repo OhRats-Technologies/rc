@@ -7,18 +7,35 @@ import (
 	"time"
 )
 
-// DefaultSessionLifetime is used when no lifetime is requested.
-const DefaultSessionLifetime = 30 * 24 * time.Hour
+const (
+	// DefaultSessionLifetime is used when no lifetime is requested.
+	DefaultSessionLifetime = 30 * 24 * time.Hour
+	MaxSessionLifetime     = 30 * 24 * time.Hour
+	StepUpSessionLifetime  = 5 * time.Minute
+
+	sessionKindRegular = "session"
+	sessionKindStepUp  = "stepup"
+)
 
 // IssueSession creates a browser session and returns the plaintext token with
 // its expiry. Only the SHA-256 hash of the token is stored.
 func (s *Store) IssueSession(userID string, lifetime string) (string, time.Time, error) {
-	if userID == "" {
-		return "", time.Time{}, ErrUserNotFound
-	}
 	duration, err := sessionLifetime(lifetime)
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	return s.issueSessionWithKind(userID, sessionKindRegular, duration)
+}
+
+// IssueStepUpSession creates a short-lived single-use passkey step-up token
+// that cannot be used as a regular browser session.
+func (s *Store) IssueStepUpSession(userID string) (string, time.Time, error) {
+	return s.issueSessionWithKind(userID, sessionKindStepUp, StepUpSessionLifetime)
+}
+
+func (s *Store) issueSessionWithKind(userID, kind string, duration time.Duration) (string, time.Time, error) {
+	if userID == "" {
+		return "", time.Time{}, ErrUserNotFound
 	}
 	token, err := randomToken(SessionTokenBytes)
 	if err != nil {
@@ -31,9 +48,10 @@ func (s *Store) IssueSession(userID string, lifetime string) (string, time.Time,
 	expiresAt := time.Now().Add(duration).UTC()
 	_, err = s.db.ExecContext(
 		context.Background(),
-		`INSERT INTO sessions (token_hash, user_id, expires_ms) VALUES (?, ?, ?);`,
+		`INSERT INTO sessions (token_hash, user_id, kind, expires_ms) VALUES (?, ?, ?, ?);`,
 		hash,
 		userID,
+		kind,
 		msFromTime(expiresAt),
 	)
 	if err != nil {
@@ -45,8 +63,8 @@ func (s *Store) IssueSession(userID string, lifetime string) (string, time.Time,
 	return token, expiresAt, nil
 }
 
-// LookupSession resolves a token to its account. Expired sessions are removed
-// and reported as expired.
+// LookupSession resolves a regular browser session token to its account.
+// Step-up tokens are rejected here and expired sessions are removed.
 func (s *Store) LookupSession(token string) (*Session, error) {
 	hash, err := tokenHash(token)
 	if err != nil {
@@ -56,8 +74,9 @@ func (s *Store) LookupSession(token string) (*Session, error) {
 	var expiresMs int64
 	err = s.db.QueryRowContext(
 		context.Background(),
-		`SELECT user_id, expires_ms FROM sessions WHERE token_hash = ?;`,
+		`SELECT user_id, expires_ms FROM sessions WHERE token_hash = ? AND kind = ?;`,
 		hash,
+		sessionKindRegular,
 	).Scan(&userID, &expiresMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrSessionNotFound
@@ -75,6 +94,58 @@ func (s *Store) LookupSession(token string) (*Session, error) {
 		return nil, ErrSessionExpired
 	}
 	return &Session{UserID: userID, ExpiresAt: expiresAt}, nil
+}
+
+// HasStepUpSession reports whether token is a live step-up token for userID.
+func (s *Store) HasStepUpSession(token, userID string) bool {
+	if userID == "" {
+		return false
+	}
+	hash, err := tokenHash(token)
+	if err != nil {
+		return false
+	}
+	var expiresMs int64
+	err = s.db.QueryRowContext(
+		context.Background(),
+		`SELECT expires_ms FROM sessions WHERE token_hash = ? AND user_id = ? AND kind = ?;`,
+		hash,
+		userID,
+		sessionKindStepUp,
+	).Scan(&expiresMs)
+	if err != nil {
+		return false
+	}
+	if expiresMs <= nowMs() {
+		_, _ = s.db.ExecContext(context.Background(), `DELETE FROM sessions WHERE token_hash = ?;`, hash)
+		return false
+	}
+	return true
+}
+
+// ConsumeStepUpSession atomically verifies and deletes a single-use step-up
+// token bound to userID. Regular sessions are never accepted.
+func (s *Store) ConsumeStepUpSession(token, userID string) error {
+	if userID == "" {
+		return ErrSessionNotFound
+	}
+	hash, err := tokenHash(token)
+	if err != nil {
+		return err
+	}
+	var owner string
+	err = s.db.QueryRowContext(
+		context.Background(),
+		`DELETE FROM sessions WHERE token_hash = ? AND user_id = ? AND kind = ? AND expires_ms > ? RETURNING user_id;`,
+		hash,
+		userID,
+		sessionKindStepUp,
+		nowMs(),
+	).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrSessionNotFound
+	}
+	return err
 }
 
 // RevokeSession deletes a session. Revoking an unknown or malformed token is
@@ -135,7 +206,7 @@ func sessionLifetime(value string) (time.Duration, error) {
 		return time.Hour, nil
 	}
 	duration, err := time.ParseDuration(value)
-	if err != nil || duration <= 0 {
+	if err != nil || duration <= 0 || duration > MaxSessionLifetime {
 		return 0, ErrInvalidLifetime
 	}
 	return duration, nil

@@ -2,7 +2,7 @@ package auth
 
 // schemaVersion is the user_version written by the current schema. Supported
 // older versions are migrated in place; unknown versions are refused.
-const schemaVersion = 6
+const schemaVersion = 7
 
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS users (
@@ -32,6 +32,7 @@ var schema = []string{
 	`CREATE TABLE IF NOT EXISTS sessions (
 		token_hash BLOB PRIMARY KEY,
 		user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		kind TEXT NOT NULL DEFAULT 'session',
 		expires_ms INTEGER NOT NULL
 	);`,
 	`CREATE INDEX IF NOT EXISTS sessions_user_id ON sessions(user_id);`,

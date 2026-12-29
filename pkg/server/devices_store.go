@@ -118,6 +118,10 @@ func (r *DeviceRegistry) remove(id string) error {
 	}
 	r.mu.Lock()
 	delete(r.devices, id)
+	onRemove := r.onRemove
 	r.mu.Unlock()
+	if onRemove != nil {
+		onRemove(id)
+	}
 	return nil
 }

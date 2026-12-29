@@ -7,10 +7,15 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
-const maxOAuthRedirectURIs = 10
+const (
+	maxOAuthRedirectURIs   = 10
+	maxOAuthClients        = 5000
+	unusedOAuthClientStale = 30 * 24 * time.Hour
+)
 
 // RegisterOAuthClient creates an MCP OAuth client from dynamic client
 // registration metadata. Redirect URIs are matched exactly later.
@@ -28,6 +33,9 @@ func (s *Store) RegisterOAuthClient(name string, redirectURIs []string) (string,
 	}
 	encoded, err := json.Marshal(normalized)
 	if err != nil {
+		return "", err
+	}
+	if err := s.enforceOAuthClientCap(); err != nil {
 		return "", err
 	}
 	clientID, err := randomToken(16)
@@ -133,4 +141,29 @@ func validateRedirectURI(value string) error {
 		}
 	}
 	return ErrOAuthInvalidRedirect
+}
+
+func (s *Store) enforceOAuthClientCap() error {
+	ctx := context.Background()
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM oauth_clients;`).Scan(&count); err != nil {
+		return err
+	}
+	if count < maxOAuthClients {
+		return nil
+	}
+	cutoff := msFromTime(time.Now().Add(-unusedOAuthClientStale))
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM oauth_clients
+		WHERE created_ms <= ?
+		  AND client_id NOT IN (SELECT DISTINCT client_id FROM oauth_tokens)
+		  AND client_id NOT IN (SELECT DISTINCT client_id FROM oauth_codes)
+		  AND client_id NOT IN (SELECT DISTINCT client_id FROM oauth_requests)
+		  AND client_id NOT IN (SELECT DISTINCT client_id FROM mcp_grants WHERE revoked_ms IS NULL);`, cutoff)
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM oauth_clients;`).Scan(&count); err != nil {
+		return err
+	}
+	if count >= maxOAuthClients {
+		return ErrOAuthClientLimit
+	}
+	return nil
 }

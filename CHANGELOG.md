@@ -2,6 +2,21 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.20.23] - 2026-12-28
+
+- Provision a dedicated personal workspace per account during setup and public
+  signup, and scope `/api/v1/events` SSE delivery to workspace members.
+- Preserve existing `lock.json` on `lock_bootstrap` frames and clear stale local
+  lock state only during explicit `rc enroll`.
+- Separate single-use passkey step-up tokens from regular browser sessions
+  (schema v7) with atomic consumption and bounded session lifetimes.
+- Enforce same-origin checks on cookie-authenticated mutations and browser
+  control WebSocket upgrades.
+- Preserve shared multi-owner workspaces during account deletion, switch login
+  options to discoverable passkeys, validate workspace invite roles, consume
+  OAuth consent requests before writing MCP grants, require verification codes
+  on QR deny, and bound dynamic OAuth client registration.
+
 ## [0.20.22] - 2026-12-28
 
 - Reuse an already-authorized browser Ed25519 control key on `/oauth/authorize`

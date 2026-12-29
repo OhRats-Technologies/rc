@@ -43,6 +43,10 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, req *http.Request) {
 		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "account store is unavailable")
 		return
 	}
+	if !s.oauthRegLim.Allow(req, s.cfg.TrustProxy) {
+		writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "too many client registrations")
+		return
+	}
 	req.Body = http.MaxBytesReader(w, req.Body, 64<<10)
 	var input struct {
 		ClientName    string   `json:"client_name"`
@@ -70,6 +74,8 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, req *http.Request) {
 				"redirect_uris must be absolute https or http loopback URIs without fragments")
 		case errors.Is(err, authstore.ErrInvalidName):
 			writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "client_name is invalid")
+		case errors.Is(err, authstore.ErrOAuthClientLimit):
+			writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "client registration limit reached")
 		default:
 			writeOAuthError(w, http.StatusInternalServerError, "server_error", "registration failed")
 		}

@@ -118,6 +118,27 @@ func RequestOptions(credentials [][]byte, rp RelyingParty) ([]byte, map[string]a
 	return challenge, options, nil
 }
 
+// DiscoverableRequestOptions builds a WebAuthn authentication ceremony without
+// enumerating registered credential IDs.
+func DiscoverableRequestOptions(rp RelyingParty) ([]byte, map[string]any, error) {
+	relyingParty, err := normalizeRelyingParty(rp)
+	if err != nil {
+		return nil, nil, err
+	}
+	challenge, err := randomBytes(32)
+	if err != nil {
+		return nil, nil, err
+	}
+	options := map[string]any{
+		"challenge":        encodeBase64URL(challenge),
+		"rpId":             relyingParty.ID,
+		"timeout":          CeremonyTimeoutMs,
+		"userVerification": "required",
+		"allowCredentials": []any{},
+	}
+	return challenge, options, nil
+}
+
 func validateUserName(value string) (string, error) {
 	name := strings.TrimSpace(value)
 	if len(name) == 0 || len(name) > maxUserNameBytes {

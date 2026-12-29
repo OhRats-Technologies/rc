@@ -194,7 +194,7 @@ func TestAPITokenRoutesRequireFreshPasskeyAndRevoke(t *testing.T) {
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("token create without step-up = %d: %s", res.StatusCode, payload)
 	}
-	step, _, err := srv.auth.IssueSession(user.ID, "5m")
+	step, _, err := srv.auth.IssueStepUpSession(user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestAPITokenRoutesRequireFreshPasskeyAndRevoke(t *testing.T) {
 	if created.ID == "" {
 		t.Fatalf("created token = %s", payload)
 	}
-	step, _, err = srv.auth.IssueSession(user.ID, "5m")
+	step, _, err = srv.auth.IssueStepUpSession(user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

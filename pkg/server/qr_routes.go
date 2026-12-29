@@ -42,6 +42,10 @@ func (s *Server) handleQRLoginStart(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusNotFound, "QR sign-in is unavailable")
 		return
 	}
+	if !s.qrStartLim.Allow(req, s.cfg.TrustProxy) {
+		writeError(w, http.StatusTooManyRequests, "too many QR sign-in requests")
+		return
+	}
 	var input struct {
 		Lifetime                string `json:"lifetime"`
 		ControlClientID         string `json:"controlClientId"`
@@ -199,7 +203,24 @@ func (s *Server) handleQRLoginDeny(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	if err := s.auth.DenyQRRequest(req.PathValue("id"), authstore.QRKindLogin); err != nil {
+	var input struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(req, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	id := req.PathValue("id")
+	pairing, err := s.auth.LookupQRRequest(id, authstore.QRKindLogin)
+	if err != nil || pairing.State != authstore.QRStatePending {
+		writeError(w, http.StatusGone, "QR sign-in request expired or already used")
+		return
+	}
+	if !qrCodeMatches(pairing.VerificationCode, input.Code) {
+		writeError(w, http.StatusBadRequest, "verification code does not match")
+		return
+	}
+	if err := s.auth.DenyQRRequest(id, authstore.QRKindLogin); err != nil {
 		writeError(w, http.StatusGone, "QR sign-in request expired or already used")
 		return
 	}

@@ -31,9 +31,13 @@ func (s *Server) handleWorkspaceInviteCreate(w http.ResponseWriter, req *http.Re
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
-	role := input.Role
-	if role != "viewer" {
+	role := strings.TrimSpace(input.Role)
+	if role == "" {
 		role = "operator"
+	}
+	if role != "viewer" && role != "operator" {
+		writeError(w, http.StatusBadRequest, "invite role must be viewer or operator")
+		return
 	}
 	id, token, err := s.auth.CreateWorkspaceInvite(workspaceID, user.ID, role, time.Now().Add(workspaceInviteLifetime))
 	if errors.Is(err, authstore.ErrWorkspaceInviteLimit) {
