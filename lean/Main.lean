@@ -17,24 +17,18 @@ environment variables) and are passed explicitly into the parametric formal core
 -/
 namespace RcMain
 
-def versionText : String := "rc-lean 0.21.1 (lean/native-runtime)"
+def versionText : String := "rc-lean 0.21.2 (lean/native-runtime)"
 
 def helpText : String :=
   "rc - remote device control plane\n\n" ++
-  "  (no args)                       open terminal UI\n" ++
-  "  version                         print version\n" ++
-  "  help [TOPIC]                    print help\n" ++
-  "  commands                        list commands\n" ++
-  "  run [--state-dir DIR]           start node daemon\n" ++
-  "  run DEVICE -- ARGV...           run command on device\n" ++
-  "  pair [--url URL]                print pairing QR + URL\n" ++
-  "  tui [--state-dir DIR]           open terminal UI\n" ++
-  "  serve PORT [--public]           run server + browser TUI + MCP\n" ++
-  "  upgrade [--check]               check or install latest release\n" ++
-  "  doctor [--state-dir DIR]        check local state directory\n"
-
-def commandsText : String :=
-  "version\nhelp\ncommands\nrun\npair\ntui\nserve\nupgrade\ndoctor\n"
+  "  rc                              open terminal UI\n" ++
+  "  rc serve [PORT] [--public]      run server + browser TUI + MCP (default :8080)\n" ++
+  "  rc run [--state-dir DIR]        run node daemon in foreground\n" ++
+  "  rc run DEVICE -- ARGV...        run exact command on device\n" ++
+  "  rc pair [--url URL]             print pairing QR + URL\n" ++
+  "  rc upgrade [--check]            check or install latest release\n" ++
+  "  rc doctor [--state-dir DIR]     check local state directory\n" ++
+  "  rc version | -v | --help        version or usage\n"
 
 def envNat (name : String) (fallback : Nat) : IO Nat := do
   match ← IO.getEnv name with
@@ -97,18 +91,14 @@ def runTui (stateDir : String) : IO UInt32 := do
   let termMs ← envNat "RC_TERM_GRACE_MS" 350
   let maxRunMs ← envNat "RC_MAX_RUNTIME_MS" 1800000
   let journalLim ← envNat "RC_JOURNAL_LIMIT" 262144
-  let readChunk ← envNat "RC_READ_CHUNK" 8192
+  let readChunk ← envNat "RC_READ_CHUNK" 65536
   let pol : Rc.Lease.LeasePolicy := ⟨⟨reattachMs⟩, ⟨termMs⟩, some ⟨maxRunMs⟩⟩
   let lim := max 1 journalLim
   Rc.TuiApp.run ⟨stateDir, nodeName, pairUrl, pol, lim, Nat.le_max_left 1 journalLim, readChunk⟩
 
 def dispatch : Rc.Cli.Command → IO UInt32
   | .version => do IO.println versionText; pure 0
-  | .help topic => do
-      if let some t := topic then IO.println s!"help topic: {t}\n"
-      IO.print helpText
-      pure 0
-  | .commands => do IO.print commandsText; pure 0
+  | .help => do IO.print helpText; pure 0
   | .serve port publicMode => do
       let maxReq ← envNat "RC_MAX_REQ_BYTES" 65536
       let cols ← envNat "RC_TUI_COLS" 100
@@ -148,7 +138,7 @@ def dispatch : Rc.Cli.Command → IO UInt32
         let termMs ← envNat "RC_TERM_GRACE_MS" 350
         let maxRunMs ← envNat "RC_MAX_RUNTIME_MS" 1800000
         let journalLim ← envNat "RC_JOURNAL_LIMIT" 262144
-        let readChunk ← envNat "RC_READ_CHUNK" 8192
+        let readChunk ← envNat "RC_READ_CHUNK" 65536
         let pol : Rc.Lease.LeasePolicy :=
           ⟨⟨reattachMs⟩, ⟨termMs⟩, some ⟨maxRunMs⟩⟩
         let lim := max 1 journalLim

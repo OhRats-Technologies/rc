@@ -7,8 +7,7 @@ namespace Rc.Cli
 
 inductive Command where
   | version
-  | help (topic : Option String)
-  | commands
+  | help
   | serve (port : Nat) (publicMode : Bool)
   | execRun (device : String) (argv : List String)
   | daemon (stateDir : Option String)
@@ -41,13 +40,12 @@ def parsePort (portStr : String) : Except ParseError Nat :=
 def parseArgs : List String → Except ParseError Command
   | [] => .ok (.tui none)
   | ["version"] | ["--version"] | ["-v"] => .ok .version
-  | ["help"] | ["--help"] | ["-h"] => .ok (.help none)
-  | ["help", topic] => .ok (.help (some topic))
-  | ["commands"] => .ok .commands
+  | ["help"] | ["--help"] | ["-h"] => .ok .help
+  | ["serve"] => .ok (.serve 8080 false)
+  | ["serve", "--public"] => .ok (.serve 8080 true)
   | ["serve", portStr] => (parsePort portStr).map (fun p => .serve p false)
   | ["serve", portStr, "--public"] => (parsePort portStr).map (fun p => .serve p true)
   | ["serve", "--public", portStr] => (parsePort portStr).map (fun p => .serve p true)
-  | ["serve"] => .error (.missingArg "port")
   | ["run"] => .ok (.daemon none)
   | ["run", "--state-dir", dir] => .ok (.daemon (some dir))
   | "run" :: device :: "--" :: argv =>
@@ -74,6 +72,8 @@ example : parseArgs ["upgrade"] = .ok (.upgrade false) := rfl
 example : parseArgs ["upgrade", "--check"] = .ok (.upgrade true) := rfl
 example : parseArgs ["run", "dev", "--", "/bin/echo", "hi"] =
     .ok (.execRun "dev" ["/bin/echo", "hi"]) := rfl
+example : parseArgs ["serve"] = .ok (.serve 8080 false) := rfl
+example : parseArgs ["serve", "--public"] = .ok (.serve 8080 true) := rfl
 example : parseArgs ["serve", "8080"] = .ok (.serve 8080 false) := rfl
 example : parseArgs ["serve", "8080", "--public"] = .ok (.serve 8080 true) := rfl
 example : parseArgs ["pair"] = .ok (.pair none) := rfl

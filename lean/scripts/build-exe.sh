@@ -54,12 +54,17 @@ fi
 # re-check by looking for non-linker errors is left to the log; the
 # clang link below fails loud if objects are missing.
 
+extra_libs=""
+if [ "$(uname -s)" = "Linux" ]; then
+  extra_libs="-lutil"
+fi
+
 MACOSX_DEPLOYMENT_TARGET=99.0 "$prefix/bin/clang" \
   -o .lake/build/bin/rc @.lake/build/bin/rc.rsp \
   .lake/build/ir/rc_durability.o .lake/build/ir/rc_spawn.o \
   .lake/build/ir/rc_socket.o .lake/build/ir/rc_tty.o \
   .lake/build/ir/rc_crypto.o .lake/build/ir/rc_crypto_asym.o \
-  $ossl_lib -lcrypto
+  $ossl_lib -lcrypto $extra_libs
 
 mkdir -p ../dist
 rm -f ../dist/rc ../dist/rc-server

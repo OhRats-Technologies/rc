@@ -197,7 +197,7 @@ def serve (port maxReqBytes cols rows : Nat) (dataDir nodeName : String) (public
       let ref ← IO.mkRef init
       let regRef ← IO.mkRef Replay.Registry.empty
       let procsRef ← IO.mkRef ([] : List LiveMcp.LiveProc)
-      let procEnv : LiveMcp.ProcEnv := ⟨dataDir, dataDir, journalLimit, hLim, 16384, regRef, procsRef⟩
+      let procEnv : LiveMcp.ProcEnv := ⟨dataDir, dataDir, journalLimit, hLim, 65536, regRef, procsRef⟩
       IO.println s!"rc-lean listening on :{port} (node={nodeName}, public={publicMode}, data={dataDir})"
       acceptLoop dataDir ref procEnv authPol oauthPol maxReqBytes cols rows lfd
 

@@ -17,7 +17,7 @@ live MCP tools, and the shared 2D cell-grid TUI + static browser viewer.
 -/
 namespace Rc.ServerRoutes
 
-def serverVersion : String := "rc-lean 0.21.1"
+def serverVersion : String := "rc-lean 0.21.2"
 
 structure FullState where
   nodeName : String

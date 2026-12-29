@@ -6,6 +6,8 @@ node_modules/
 /data/
 /data-v2/
 /dist/
+.rc-state/
+.rc-data/
 .tmp-validation/
 *.db
 *.db-shm
