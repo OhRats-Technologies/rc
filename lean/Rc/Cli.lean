@@ -8,7 +8,7 @@ namespace Rc.Cli
 inductive Command where
   | version
   | help
-  | serve (port : Nat) (publicMode : Bool)
+  | serve (port : Option Nat) (publicMode : Bool)
   | execRun (device : String) (argv : List String)
   | daemon (stateDir : Option String)
   | pair (baseUrl : Option String)
@@ -41,11 +41,11 @@ def parseArgs : List String → Except ParseError Command
   | [] => .ok (.tui none)
   | ["version"] | ["--version"] | ["-v"] => .ok .version
   | ["help"] | ["--help"] | ["-h"] => .ok .help
-  | ["serve"] => .ok (.serve 8080 false)
-  | ["serve", "--public"] => .ok (.serve 8080 true)
-  | ["serve", portStr] => (parsePort portStr).map (fun p => .serve p false)
-  | ["serve", portStr, "--public"] => (parsePort portStr).map (fun p => .serve p true)
-  | ["serve", "--public", portStr] => (parsePort portStr).map (fun p => .serve p true)
+  | ["serve"] => .ok (.serve none false)
+  | ["serve", "--public"] => .ok (.serve none true)
+  | ["serve", portStr] => (parsePort portStr).map (fun p => .serve (some p) false)
+  | ["serve", portStr, "--public"] => (parsePort portStr).map (fun p => .serve (some p) true)
+  | ["serve", "--public", portStr] => (parsePort portStr).map (fun p => .serve (some p) true)
   | ["run"] => .ok (.daemon none)
   | ["run", "--state-dir", dir] => .ok (.daemon (some dir))
   | "run" :: device :: "--" :: argv =>
@@ -72,10 +72,10 @@ example : parseArgs ["upgrade"] = .ok (.upgrade false) := rfl
 example : parseArgs ["upgrade", "--check"] = .ok (.upgrade true) := rfl
 example : parseArgs ["run", "dev", "--", "/bin/echo", "hi"] =
     .ok (.execRun "dev" ["/bin/echo", "hi"]) := rfl
-example : parseArgs ["serve"] = .ok (.serve 8080 false) := rfl
-example : parseArgs ["serve", "--public"] = .ok (.serve 8080 true) := rfl
-example : parseArgs ["serve", "8080"] = .ok (.serve 8080 false) := rfl
-example : parseArgs ["serve", "8080", "--public"] = .ok (.serve 8080 true) := rfl
+example : parseArgs ["serve"] = .ok (.serve none false) := rfl
+example : parseArgs ["serve", "--public"] = .ok (.serve none true) := rfl
+example : parseArgs ["serve", "8080"] = .ok (.serve (some 8080) false) := rfl
+example : parseArgs ["serve", "8080", "--public"] = .ok (.serve (some 8080) true) := rfl
 example : parseArgs ["pair"] = .ok (.pair none) := rfl
 example : parseArgs ["tui"] = .ok (.tui none) := rfl
 example : parseArgs ["frobnicate"] = .error (.unknownCommand "frobnicate") := rfl

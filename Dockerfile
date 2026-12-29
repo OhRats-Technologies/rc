@@ -38,12 +38,11 @@ COPY docker-entrypoint.sh /usr/local/bin/rc-entrypoint
 
 RUN chmod 0755 /usr/local/bin/rc /usr/local/bin/rc-entrypoint
 
-ENV RC_PORT=8080 \
-    RC_DATA_DIR=/data
+ENV RC_DATA_DIR=/data
 
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
+  CMD sh -c 'curl -fsS "http://127.0.0.1:${RC_PORT:-${PORT:-8080}}/healthz" || exit 1'
 WORKDIR /app
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/rc-entrypoint"]
 CMD ["/usr/local/bin/rc", "serve"]

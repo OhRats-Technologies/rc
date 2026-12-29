@@ -99,7 +99,12 @@ def runTui (stateDir : String) : IO UInt32 := do
 def dispatch : Rc.Cli.Command → IO UInt32
   | .version => do IO.println versionText; pure 0
   | .help => do IO.print helpText; pure 0
-  | .serve port publicMode => do
+  | .serve portOpt publicMode => do
+      let port ← match portOpt with
+        | some p => pure p
+        | none => do
+            let p1 ← envNat "RC_PORT" 0
+            if p1 > 0 then pure p1 else envNat "PORT" 8080
       let maxReq ← envNat "RC_MAX_REQ_BYTES" 65536
       let cols ← envNat "RC_TUI_COLS" 100
       let rows ← envNat "RC_TUI_ROWS" 28
