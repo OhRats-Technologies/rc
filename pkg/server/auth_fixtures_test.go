@@ -99,6 +99,9 @@ func authenticationJSON(t *testing.T, fixture webauthnFixture) []byte {
 func newAuthServer(t *testing.T) (*Server, *httptest.Server) {
 	t.Helper()
 	srv := New(Config{Addr: ":0", DataDir: t.TempDir(), PublicURL: "https://rc.example.test"})
+	if err := srv.auth.EnsureWorkspace(defaultWorkspaceID, "Default"); err != nil {
+		t.Fatal(err)
+	}
 	ts := httptest.NewServer(srv.httpSrv.Handler)
 	t.Cleanup(func() { ts.Close(); _ = srv.Close() })
 	return srv, ts

@@ -102,7 +102,7 @@ func (s *Server) handleSetupVerify(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := s.ensureDefaultMembership(user.ID); err != nil {
+	if err := s.ensurePersonalWorkspace(user.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

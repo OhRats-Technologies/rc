@@ -129,6 +129,18 @@ func New(cfg Config) *Server {
 		reg.AddToken(cfg.DevelopmentEnrollToken)
 	}
 	s.initAuth()
+	events.deviceWorkspace = func(deviceID string) string {
+		if device, ok := s.registry.Get(deviceID); ok {
+			return device.WorkspaceID
+		}
+		return ""
+	}
+	if s.auth != nil {
+		events.authorize = func(userID, workspaceID string) bool {
+			_, err := s.auth.WorkspaceRole(userID, workspaceID)
+			return err == nil
+		}
+	}
 	mcp.auth = s.auth
 	mcp.authorityHash = func(workspaceID string) (string, error) {
 		snapshot, err := s.authoritySnapshot(workspaceID)

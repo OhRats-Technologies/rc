@@ -111,7 +111,7 @@ func (s *Server) handleRegisterVerify(w http.ResponseWriter, req *http.Request) 
 			writeError(w, http.StatusConflict, "passkey is already registered")
 			return
 		}
-		if err := s.ensureDefaultMembership(userID); err != nil {
+		if err := s.ensurePersonalWorkspace(userID); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
