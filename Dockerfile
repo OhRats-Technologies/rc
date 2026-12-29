@@ -10,7 +10,7 @@ RUN bun run build:client
 FROM debian:bookworm-slim AS lean-build
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl git build-essential \
+      ca-certificates curl git build-essential libssl-dev \
  && rm -rf /var/lib/apt/lists/*
 COPY lean/lean-toolchain /tmp/lean-toolchain
 RUN curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
@@ -24,7 +24,7 @@ RUN cd lean && lake build Rc && sh scripts/build-exe.sh
 FROM debian:bookworm-slim
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl tini \
+      ca-certificates curl tini libssl3 \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 10001 rc \
  && useradd --uid 10001 --gid 10001 --home-dir /home/rc --create-home --shell /bin/sh rc \
