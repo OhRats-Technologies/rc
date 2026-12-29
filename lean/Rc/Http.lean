@@ -97,7 +97,7 @@ def route (req : Request) : Route :=
   let p := stripQuery req.path
   if p = "/" then .index
   else if p = "/api/v1/tui" then .tuiFrame
-  else if p = "/healthz" then .healthz
+  else if p = "/healthz" || p = "/api/v1/health" then .healthz
   else if p = "/api/v1/status" then .status
   else if p = "/api/v1/auth/setup/options" then .authSetupOptions
   else if p = "/api/v1/auth/setup/verify" then .authSetupVerify
