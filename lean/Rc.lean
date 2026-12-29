@@ -71,3 +71,4 @@ import Rc.WorkspaceMembership
 import Rc.RealFFI
 import Rc.RealShim
 import Rc.ServerCore
+import Rc.ServerMain

@@ -176,12 +176,16 @@ partial def serveLoop (cfg : Rc.Config.ServerConfig) (listenFd : UInt32) : IO Un
 
 end ServerMain
 
-/-- Entry point (root namespace: Lean looks up `_root_.main`). -/
-def main (args : List String) : IO Unit := do
+/-- Server entry, called by `rc serve` in `Main` (single-binary
+dispatch; there is no separate server binary). Root namespace. -/
+def serveMain (args : List String) : IO UInt32 := do
   let envPort ← IO.getEnv "RC_PORT"
   let port := UInt32.ofNat (ServerMain.resolvePortNat args envPort)
   match ← Rc.RealFFI.socketListen port with
-  | none => IO.println "rc-server: socketListen failed"
+  | none => do
+      IO.eprintln "rc-server: socketListen failed"
+      pure 1
   | some fd => do
       IO.println "rc-server: listening (single-threaded, guest principal v1)"
       ServerMain.serveLoop ServerMain.defaultCfg fd
+      pure 0

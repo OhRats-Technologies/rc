@@ -39,6 +39,3 @@ extern lowering on both sides of the ABI.
 -/
 lean_exe «rc» where
   root := `Main
-
-lean_exe «rc-server-lean» where
-  root := `ServerMain

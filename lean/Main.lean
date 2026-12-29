@@ -3,6 +3,7 @@ import Rc.Runtime
 import Rc.Step
 import Rc.RealShim
 import Rc.RealFFI
+import Rc.ServerMain
 
 /-!
 Executable entry point (`rc`): parses argv with the total static table
@@ -103,6 +104,7 @@ def helpText : String :=
   "rc-lean - RC native-runtime executable (lean/native-runtime)\n\n"
     ++ String.intercalate "\n"
         (commandTable.map fun p => s!"  {p.1}\n      {p.2}")
+    ++ "\n  serve [PORT]\n      run the HTTP server (same binary; no separate rc-server)\n"
     ++ "\n"
 
 def parseErrorText : Rc.CliParser.ParseError → String
@@ -229,11 +231,14 @@ def dispatch : Rc.CliParser.Command → IO UInt32
   | .scheduleRemove _ => notWired "schedule remove"
 
 def runMain (args : List String) : IO UInt32 :=
-  match Rc.CliParser.parseArgs args with
-  | .error e => do
-      IO.eprintln (parseErrorText e)
-      pure 1
-  | .ok cmd => dispatch cmd
+  match args with
+  | "serve" :: rest => serveMain rest
+  | _ =>
+    match Rc.CliParser.parseArgs args with
+    | .error e => do
+        IO.eprintln (parseErrorText e)
+        pure 1
+    | .ok cmd => dispatch cmd
 
 end RcMain
 
