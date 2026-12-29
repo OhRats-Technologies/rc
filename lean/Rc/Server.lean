@@ -7,6 +7,7 @@ import Rc.ServerRoutes
 import Rc.ServerStore
 import Rc.LiveMcp
 import Rc.WsRelay
+import Rc.LiveBridge
 
 /-!
 # Rc.Server: Durable IO server with live MCP execution & RFC 6455 WebSocket relay
@@ -120,8 +121,8 @@ def readFullRequest (fd : UInt32) (maxReqBytes : Nat) : IO (Option ByteArray) :=
   loop ByteArray.empty 64
 
 def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
-    (procEnv : LiveMcp.ProcEnv) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.OAuthPolicy)
-    (maxReqBytes cols rows : Nat) (fd : UInt32) : IO Unit := do
+    (hub : LiveBridge.Hub) (procEnv : LiveMcp.ProcEnv) (authPol : Auth.AuthPolicy)
+    (oauthPol : OAuthMcp.OAuthPolicy) (maxReqBytes cols rows : Nat) (fd : UInt32) : IO Unit := do
   match ← readFullRequest fd maxReqBytes with
   | none => let _ ← RealFFI.fdClose fd; pure ()
   | some bs =>
@@ -135,6 +136,40 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
           let _ ← RealFFI.fdClose fd
       | some req =>
           match Http.route req with
+          | .apiEvents =>
+              match ServerRoutes.resolveUser authPol st now req with
+              | none =>
+                  let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 401 "unauthorized"))
+                  let _ ← RealFFI.fdClose fd
+              | some _ =>
+                  LiveBridge.serveSse hub fd
+                  let _ ← RealFFI.fdClose fd
+          | .apiTerminal devId =>
+              match ServerRoutes.resolveUser authPol st now req with
+              | none =>
+                  let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 401 "unauthorized"))
+                  let _ ← RealFFI.fdClose fd
+              | some _ =>
+                  match WsRelay.upgradeResponse req with
+                  | some upg =>
+                      if ← RealFFI.socketWrite fd upg then LiveBridge.handleTerminalWs hub devId fd
+                      let _ ← RealFFI.fdClose fd
+                  | none =>
+                      let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 400 "websocket_upgrade_required"))
+                      let _ ← RealFFI.fdClose fd
+          | .nodeConnect devId =>
+              match Domain.findDevice st.domain devId with
+              | none =>
+                  let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 404 "unknown_device"))
+                  let _ ← RealFFI.fdClose fd
+              | some _ =>
+                  match WsRelay.upgradeResponse req with
+                  | some upg =>
+                      if ← RealFFI.socketWrite fd upg then LiveBridge.handleNodeConnect hub ref devId fd
+                      let _ ← RealFFI.fdClose fd
+                  | none =>
+                      let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 400 "websocket_upgrade_required"))
+                      let _ ← RealFFI.fdClose fd
           | .controlPipe sid =>
               match WsRelay.upgradeResponse req with
               | some upg =>
@@ -176,13 +211,13 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
               let _ ← RealFFI.fdClose fd
 
 partial def acceptLoop (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
-    (procEnv : LiveMcp.ProcEnv) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.OAuthPolicy)
-    (maxReqBytes cols rows : Nat) (lfd : UInt32) : IO UInt32 := do
+    (hub : LiveBridge.Hub) (procEnv : LiveMcp.ProcEnv) (authPol : Auth.AuthPolicy)
+    (oauthPol : OAuthMcp.OAuthPolicy) (maxReqBytes cols rows : Nat) (lfd : UInt32) : IO UInt32 := do
   match ← RealFFI.socketAccept lfd with
-  | none => acceptLoop dataDir ref procEnv authPol oauthPol maxReqBytes cols rows lfd
+  | none => acceptLoop dataDir ref hub procEnv authPol oauthPol maxReqBytes cols rows lfd
   | some cfd => do
-      handleConn dataDir ref procEnv authPol oauthPol maxReqBytes cols rows cfd
-      acceptLoop dataDir ref procEnv authPol oauthPol maxReqBytes cols rows lfd
+      let _ ← IO.asTask (prio := .dedicated) (handleConn dataDir ref hub procEnv authPol oauthPol maxReqBytes cols rows cfd)
+      acceptLoop dataDir ref hub procEnv authPol oauthPol maxReqBytes cols rows lfd
 
 def serve (port maxReqBytes cols rows : Nat) (dataDir nodeName : String) (publicMode : Bool)
     (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.OAuthPolicy)
@@ -195,10 +230,11 @@ def serve (port maxReqBytes cols rows : Nat) (dataDir nodeName : String) (public
       try IO.FS.createDirAll dataDir catch _ => pure ()
       let init ← ServerStore.loadState dataDir (ServerRoutes.FullState.init nodeName publicMode)
       let ref ← IO.mkRef init
+      let hub ← LiveBridge.Hub.init
       let regRef ← IO.mkRef Replay.Registry.empty
       let procsRef ← IO.mkRef ([] : List LiveMcp.LiveProc)
       let procEnv : LiveMcp.ProcEnv := ⟨dataDir, dataDir, journalLimit, hLim, 65536, regRef, procsRef⟩
       IO.println s!"rc-lean listening on :{port} (node={nodeName}, public={publicMode}, data={dataDir})"
-      acceptLoop dataDir ref procEnv authPol oauthPol maxReqBytes cols rows lfd
+      acceptLoop dataDir ref hub procEnv authPol oauthPol maxReqBytes cols rows lfd
 
 end Rc.Server

@@ -114,6 +114,71 @@ def deleteDevice (st : DomainState) (actor devId : String) :
               tombstones := tomb :: st.tombstones
               devices := st.devices.filter fun x => decide (x.id ≠ devId) }
 
+def renameWorkspace (st : DomainState) (actor wsId newName : String) :
+    Except String DomainState :=
+  if newName.isEmpty then .error "invalid_name"
+  else match findWorkspace st wsId with
+  | none => .error "workspace_not_found"
+  | some ws =>
+      if !isOwnerIn ws actor then .error "owner_required"
+      else .ok { st with workspaces := st.workspaces.map fun w =>
+        if w.id = wsId then { w with name := newName } else w }
+
+def deleteWorkspace (st : DomainState) (actor wsId : String) :
+    Except String DomainState :=
+  match findWorkspace st wsId with
+  | none => .error "workspace_not_found"
+  | some ws =>
+      if !isOwnerIn ws actor then .error "owner_required"
+      else
+        let removedDevs := st.devices.filter fun d => decide (d.workspaceId = wsId)
+        let newTombs := removedDevs.map fun d => ⟨d.id, d.pubkeyEd25519⟩
+        .ok { st with
+          workspaces := st.workspaces.filter fun w => decide (w.id ≠ wsId)
+          devices := st.devices.filter fun d => decide (d.workspaceId ≠ wsId)
+          tombstones := newTombs ++ st.tombstones }
+
+def renameDevice (st : DomainState) (actor devId newName : String) :
+    Except String DomainState :=
+  if newName.isEmpty then .error "invalid_name"
+  else match findDevice st devId with
+  | none => .error "device_not_found"
+  | some d =>
+      match findWorkspace st d.workspaceId with
+      | none => .error "workspace_not_found"
+      | some ws =>
+          match roleIn ws actor with
+          | some cap =>
+              if !Cap.leB Cap.operator cap then .error "insufficient_role"
+              else .ok { st with devices := st.devices.map fun x =>
+                if x.id = devId then { x with name := newName } else x }
+          | none => .error "not_a_member"
+
+def setDeviceOnline (st : DomainState) (devId : String) (on : Bool) : DomainState :=
+  { st with devices := st.devices.map fun d => if d.id = devId then { d with online := on } else d }
+
+def upsertMember (st : DomainState) (actor wsId targetUser : String) (role : Cap) :
+    Except String DomainState :=
+  if targetUser.isEmpty then .error "invalid_user"
+  else match findWorkspace st wsId with
+  | none => .error "workspace_not_found"
+  | some ws =>
+      if !isOwnerIn ws actor then .error "owner_required"
+      else
+        let rest := ws.members.filter fun m => decide (m.1 ≠ targetUser)
+        let ws' := { ws with members := (targetUser, role) :: rest }
+        .ok { st with workspaces := st.workspaces.map fun w => if w.id = wsId then ws' else w }
+
+def removeMemberFromWs (st : DomainState) (actor wsId targetUser : String) :
+    Except String DomainState :=
+  match findWorkspace st wsId with
+  | none => .error "workspace_not_found"
+  | some ws =>
+      if !isOwnerIn ws actor && actor ≠ targetUser then .error "owner_required"
+      else match removeMember ws targetUser with
+      | .error e => .error e
+      | .ok ws' => .ok { st with workspaces := st.workspaces.map fun w => if w.id = wsId then ws' else w }
+
 /-- Node heartbeat status: `200` enrolled, `410` tombstoned, `404` unknown. -/
 inductive HeartbeatVerdict where
   | ok (d : Device)

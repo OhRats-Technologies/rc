@@ -4,6 +4,7 @@ import Rc.Json
 import Rc.Domain
 import Rc.OAuthMcp
 import Rc.ServerWebHtml
+import Rc.ServerWebTermJs
 import Rc.ServerWebJs
 
 /-!
@@ -61,6 +62,6 @@ def handleOAuthToken (oauthPol : OAuthMcp.OAuthPolicy) (oauth : OAuthMcp.OAuthSt
             ("refresh_token", .str ("rt-" ++ freshHex))])))
 
 def browserViewerHtml : String :=
-  ServerWebHtml.document ServerWebJs.script
+  ServerWebHtml.document (ServerWebTermJs.script ++ ServerWebJs.script)
 
 end Rc.ServerWeb

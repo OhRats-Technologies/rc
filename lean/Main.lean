@@ -8,6 +8,7 @@ import Rc.Qr
 import Rc.Tui
 import Rc.TuiApp
 import Rc.Upgrade
+import Rc.NodeClient
 
 /-!
 # Main: Single `rc` native binary (CLI + TUI + QR pair + daemon + `rc serve`)
@@ -17,12 +18,17 @@ environment variables) and are passed explicitly into the parametric formal core
 -/
 namespace RcMain
 
-def versionText : String := "rc-lean 0.21.4 (lean/native-runtime)"
+def versionText : String := "rc-lean 0.22.0 (lean/native-runtime)"
 
 def helpText : String :=
   "rc - remote device control plane\n\n" ++
   "  rc                              open terminal UI\n" ++
-  "  rc serve [PORT] [--public]      run server + browser TUI + MCP (default :8080)\n" ++
+  "  rc login [--url URL]            sign in via browser / QR\n" ++
+  "  rc logout                       clear CLI session\n" ++
+  "  rc devices                      list enrolled computers\n" ++
+  "  rc enroll [--url URL] [--name N] enroll this computer\n" ++
+  "  rc service install|start|stop|status|uninstall\n" ++
+  "  rc serve [PORT] [--public]      run server + Web UI + MCP (default :8080)\n" ++
   "  rc run [--state-dir DIR]        run node daemon in foreground\n" ++
   "  rc run DEVICE -- ARGV...        run exact command on device\n" ++
   "  rc pair [--url URL]             print pairing QR + URL\n" ++
@@ -158,6 +164,13 @@ def dispatch : Rc.Cli.Command → IO UInt32
       let stateDir ← resolveStateDir stateDirOpt
       runDoctor stateDir
   | .upgrade checkOnly => Rc.Upgrade.runUpgrade checkOnly
+  | .login urlOpt => Rc.NodeClient.runLogin urlOpt
+  | .logout => Rc.NodeClient.runLogout
+  | .devices => Rc.NodeClient.runDevices
+  | .enroll urlOpt nameOpt => do
+      let host ← resolveHostName
+      Rc.NodeClient.runEnroll urlOpt nameOpt host
+  | .service act => Rc.NodeClient.runService act
 
 end RcMain
 

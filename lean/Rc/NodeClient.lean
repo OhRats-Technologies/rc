@@ -1,0 +1,221 @@
+import Rc.FFI
+import Rc.RealFFI
+import Rc.Core
+import Rc.Json
+import Rc.QrEncode
+
+/-!
+# Rc.NodeClient: CLI login/logout, real Node enrollment, device listing, and OS service management
+-/
+namespace Rc.NodeClient
+
+def defaultUrl : String := "https://rc.ohrats.party"
+
+def configDir : IO String := do
+  match ← IO.getEnv "RC_CONFIG_DIR" with
+  | some d => if !d.isEmpty then return d
+  | none => pure ()
+  let home := (← IO.getEnv "HOME").getD "."
+  pure (home ++ "/.config/rc")
+
+def ensureDir (d : String) : IO Unit := do
+  try IO.FS.createDirAll d catch _ => pure ()
+
+def curlJson (method url body : String) (cookie : Option String := none) : IO (Except String String) := do
+  let mut args : Array String := #["-fsSL", "-X", method, "-H", "Content-Type: application/json"]
+  if let some c := cookie then args := args ++ #["-H", s!"Cookie: rc_session={c}"]
+  if !body.isEmpty then args := args ++ #["-d", body]
+  args := args.push url
+  let out ← IO.Process.output { cmd := "curl", args }
+  if out.exitCode == 0 then pure (.ok out.stdout)
+  else pure (.error out.stderr.trimAscii.toString)
+
+def printQr (url : String) : IO Unit := do
+  match QrEncode.renderHalfBlocks url with
+  | some rows => IO.println (String.intercalate "\n" rows ++ "\n")
+  | none => pure ()
+  IO.println url
+
+def loadSession : IO (Option (String × String)) := do
+  let p := (← configDir) ++ "/session.json"
+  try
+    let raw ← IO.FS.readFile p
+    match Json.parse raw with
+    | some j =>
+        match Json.getStr j "url", Json.getStr j "token" with
+        | some u, some t => pure (some (u, t))
+        | _, _ => pure none
+    | none => pure none
+  catch _ => pure none
+
+def runLogin (urlOpt : Option String) : IO UInt32 := do
+  let envUrl := (← IO.getEnv "RC_URL").getD ""
+  let base := match urlOpt with
+    | some u => u | none => if envUrl.isEmpty then defaultUrl else envUrl
+  match ← curlJson "POST" (base ++ "/api/v1/auth/qr/start") "{}" with
+  | .error e => do IO.eprintln s!"rc login: {e}"; pure 1
+  | .ok raw =>
+      match Json.parse raw >>= fun j => do
+        let code ← Json.getStr j "code"
+        let url ← Json.getStr j "url"
+        pure (code, url) with
+      | none => do IO.eprintln "rc login: invalid server response"; pure 1
+      | some (code, url) => do
+          IO.println "Scan or open in your browser to sign in:\n"
+          printQr url
+          let rec poll (n : Nat) : IO UInt32 := do
+            match n with
+            | 0 => do IO.eprintln "rc login: timed out"; pure 1
+            | k + 1 =>
+                IO.sleep 2000
+                match ← curlJson "GET" (base ++ "/api/v1/auth/qr/poll?code=" ++ code) "" with
+                | .ok resp =>
+                    match Json.parse resp >>= fun j => Json.getStr j "status" with
+                    | some "approved" =>
+                        let j := (Json.parse resp).getD (.obj [])
+                        let tok := (Json.getStr j "token").getD ""
+                        let uid := (Json.getStr j "userId").getD ""
+                        let dir ← configDir
+                        ensureDir dir
+                        let doc := Json.stringify (.obj [("url", .str base), ("token", .str tok), ("userId", .str uid)])
+                        IO.FS.writeFile (dir ++ "/session.json") doc
+                        let _ ← IO.Process.output { cmd := "chmod", args := #["600", dir ++ "/session.json"] }
+                        IO.println s!"Logged in ({uid})"
+                        pure 0
+                    | some "expired" => do IO.eprintln "rc login: code expired"; pure 1
+                    | _ => poll k
+                | .error _ => poll k
+          poll 150
+
+def runLogout : IO UInt32 := do
+  if let some (base, tok) ← loadSession then
+    let _ ← curlJson "POST" (base ++ "/api/v1/auth/logout") "{}" (some tok)
+  try IO.FS.removeFile ((← configDir) ++ "/session.json") catch _ => pure ()
+  IO.println "Logged out"
+  pure 0
+
+def runDevices : IO UInt32 := do
+  match ← loadSession with
+  | none => do IO.eprintln "rc devices: not logged in (run `rc login`)"; pure 1
+  | some (base, tok) =>
+      match ← curlJson "GET" (base ++ "/api/v1/devices") "" (some tok) with
+      | .error e => do IO.eprintln s!"rc devices: {e}"; pure 1
+      | .ok raw =>
+          match Json.parse raw >>= fun j => Json.lookup j "devices" with
+          | some (.arr ds) =>
+              if ds.isEmpty then IO.println "No devices enrolled."
+              else
+                IO.println "ID\tNAME\tPLATFORM\tSTATUS"
+                for d in ds do
+                  let id := (Json.getStr d "id").getD ""
+                  let nm := (Json.getStr d "name").getD ""
+                  let pl := (Json.getStr d "platform").getD ""
+                  let on := if (Json.getBool d "online").getD false then "online" else "offline"
+                  IO.println s!"{id}\t{nm}\t{pl}\t{on}"
+              pure 0
+          | _ => do IO.eprintln "rc devices: bad response"; pure 1
+
+def detectPlatform : IO String := do
+  let os := (← IO.Process.output { cmd := "uname", args := #["-s"] }).stdout.trimAscii.toString
+  let arch := (← IO.Process.output { cmd := "uname", args := #["-m"] }).stdout.trimAscii.toString
+  let osN := if os == "Darwin" then "macOS" else os
+  let archN := if arch == "x86_64" then "amd64" else if arch == "aarch64" then "arm64" else arch
+  pure s!"{osN} / {archN}"
+
+def runEnroll (urlOpt nameOpt : Option String) (fallbackHost : String) : IO UInt32 := do
+  let envUrl := (← IO.getEnv "RC_URL").getD ""
+  let base := match urlOpt with
+    | some u => u | none => if envUrl.isEmpty then defaultUrl else envUrl
+  let name := nameOpt.getD fallbackHost
+  let plat ← detectPlatform
+  let pub ← FFI.freshBytes 32
+  let reqBody := Json.stringify (.obj [("name", .str name), ("platform", .str plat), ("pubkey", .str (hexEncode pub))])
+  match ← curlJson "POST" (base ++ "/api/v1/enroll/start") reqBody with
+  | .error e => do IO.eprintln s!"rc enroll: {e}"; pure 1
+  | .ok raw =>
+      match Json.parse raw >>= fun j => do
+        let code ← Json.getStr j "code"
+        let url ← Json.getStr j "url"
+        pure (code, url) with
+      | none => do IO.eprintln "rc enroll: invalid server response"; pure 1
+      | some (code, url) => do
+          IO.println s!"Approve enrollment for '{name}' in your browser:\n"
+          printQr url
+          let rec poll (n : Nat) : IO UInt32 := do
+            match n with
+            | 0 => do IO.eprintln "rc enroll: timed out"; pure 1
+            | k + 1 =>
+                IO.sleep 2000
+                match ← curlJson "GET" (base ++ "/api/v1/enroll/poll?code=" ++ code) "" with
+                | .ok resp =>
+                    match Json.parse resp >>= fun j => Json.getStr j "status" with
+                    | some "approved" =>
+                        let j := (Json.parse resp).getD (.obj [])
+                        let devId := (Json.getStr j "deviceId").getD ""
+                        let wsId := (Json.getStr j "workspaceId").getD ""
+                        let dir ← configDir
+                        ensureDir dir
+                        let doc := Json.stringify (.obj [("url", .str base), ("deviceId", .str devId), ("workspaceId", .str wsId), ("name", .str name)])
+                        IO.FS.writeFile (dir ++ "/enrollment.json") doc
+                        let _ ← IO.Process.output { cmd := "chmod", args := #["600", dir ++ "/enrollment.json"] }
+                        IO.println s!"Enrolled {name} ({devId}). Run `rc service install` to keep it online."
+                        pure 0
+                    | some "expired" => do IO.eprintln "rc enroll: expired"; pure 1
+                    | _ => poll k
+                | .error _ => poll k
+          poll 300
+
+def runService (action : String) : IO UInt32 := do
+  let os := (← IO.Process.output { cmd := "uname", args := #["-s"] }).stdout.trimAscii.toString
+  let home := (← IO.getEnv "HOME").getD "."
+  let exe := (← IO.appPath).toString
+  if os == "Darwin" then
+    let plistDir := home ++ "/Library/LaunchAgents"
+    let plist := plistDir ++ "/party.ohrats.rc.plist"
+    match action with
+    | "install" =>
+        ensureDir plistDir
+        let xml := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" ++
+          "<plist version=\"1.0\"><dict><key>Label</key><string>party.ohrats.rc</string>" ++
+          s!"<key>ProgramArguments</key><array><string>{exe}</string><string>run</string></array>" ++
+          "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n"
+        IO.FS.writeFile plist xml
+        let _ ← IO.Process.output { cmd := "launchctl", args := #["load", "-w", plist] }
+        IO.println s!"Installed and started launchd agent: {plist}"
+        pure 0
+    | "start" => let _ ← IO.Process.output { cmd := "launchctl", args := #["load", "-w", plist] }; IO.println "Started"; pure 0
+    | "stop" => let _ ← IO.Process.output { cmd := "launchctl", args := #["unload", plist] }; IO.println "Stopped"; pure 0
+    | "uninstall" =>
+        let _ ← IO.Process.output { cmd := "launchctl", args := #["unload", plist] }
+        try IO.FS.removeFile plist catch _ => pure ()
+        IO.println "Uninstalled"
+        pure 0
+    | _ =>
+        let out ← IO.Process.output { cmd := "launchctl", args := #["list", "party.ohrats.rc"] }
+        IO.println (if out.exitCode == 0 then "running" else "stopped")
+        pure 0
+  else
+    let unitDir := home ++ "/.config/systemd/user"
+    let unit := unitDir ++ "/rc.service"
+    match action with
+    | "install" =>
+        ensureDir unitDir
+        let txt := s!"[Unit]\nDescription=RC Node\n[Service]\nExecStart={exe} run\nRestart=always\n[Install]\nWantedBy=default.target\n"
+        IO.FS.writeFile unit txt
+        let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "daemon-reload"] }
+        let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "enable", "--now", "rc.service"] }
+        IO.println s!"Installed and started systemd user unit: {unit}"
+        pure 0
+    | "start" => let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "start", "rc.service"] }; IO.println "Started"; pure 0
+    | "stop" => let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "stop", "rc.service"] }; IO.println "Stopped"; pure 0
+    | "uninstall" =>
+        let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "disable", "--now", "rc.service"] }
+        try IO.FS.removeFile unit catch _ => pure ()
+        IO.println "Uninstalled"
+        pure 0
+    | _ =>
+        let out ← IO.Process.output { cmd := "systemctl", args := #["--user", "is-active", "rc.service"] }
+        IO.println out.stdout.trimAscii.toString
+        pure 0
+
+end Rc.NodeClient

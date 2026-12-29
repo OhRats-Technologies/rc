@@ -5,8 +5,11 @@ import Rc.Lock
 import Rc.Auth
 import Rc.Domain
 import Rc.OAuthMcp
+import Rc.Flows
 import Rc.Tui
 import Rc.ServerWeb
+import Rc.ServerAuth
+import Rc.ServerFlows
 
 /-!
 # Rc.ServerRoutes: Complete pure multi-user control-plane dispatcher
@@ -17,7 +20,7 @@ live MCP tools, and the shared 2D cell-grid TUI + static browser viewer.
 -/
 namespace Rc.ServerRoutes
 
-def serverVersion : String := "rc-lean 0.21.4"
+def serverVersion : String := "rc-lean 0.22.0"
 
 structure FullState where
   nodeName : String
@@ -26,9 +29,10 @@ structure FullState where
   auth : Auth.AuthState
   domain : Domain.DomainState
   oauth : OAuthMcp.OAuthState
+  flows : Flows.FlowState
 
 def FullState.init (nodeName : String) (publicMode : Bool) : FullState :=
-  ⟨nodeName, publicMode, .missing, Auth.AuthState.empty, Domain.DomainState.empty, OAuthMcp.OAuthState.empty⟩
+  ⟨nodeName, publicMode, .missing, Auth.AuthState.empty, Domain.DomainState.empty, OAuthMcp.OAuthState.empty, Flows.FlowState.empty⟩
 
 def isLocked : Lock.LockState → Bool
   | .locked .. => true | _ => false
@@ -96,29 +100,33 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
           let body := Json.stringify (.obj [("ceremonyId", .str freshHex), ("challenge", .str (hexEncode freshChal))])
           ({ st with auth := a' }, Http.jsonResponse 200 body)
   | .authSetupVerify =>
-      match Json.parse req.body with
-      | none => (st, errJson 400 "bad_json")
-      | some j =>
-          let cid := (Json.getStr j "ceremonyId").getD ""
-          let name := (Json.getStr j "displayName").getD ""
-          let credId := (Json.getStr j "credentialId").getD ""
-          let uid := "u-" ++ freshHex
-          let res :=
-            match Json.getStr j "attestationObject" >>= WebAuthn.decodeBase64 with
-            | some att => Auth.finishSetupAttestation authPol st.auth now cid uid name credId freshHex att .setup
-            | none =>
-                let pk := (Json.getStr j "pubkey").bind hexDecode |>.getD ByteArray.empty
-                let sig := (Json.getStr j "signature").bind hexDecode |>.getD ByteArray.empty
-                Auth.finishSetupOrRegister authPol st.auth now cid uid name credId freshHex pk sig .setup
-          match res with
-          | .error e => (st, errJson 401 e)
-          | .ok (a', u) =>
-              let d' := match Domain.createWorkspace st.domain ("ws-" ++ u.id) u.displayName u.id true with
-                | .ok dom => dom | .error _ => st.domain
-              let cookie := s!"rc_session={freshHex}; HttpOnly; SameSite=Lax; Path=/"
-              ({ st with auth := a', domain := d' },
-                Http.jsonResponse 200 (Json.stringify (.obj [("userId", .str u.id), ("workspaceId", .str ("ws-" ++ u.id))]))
-                  [("Set-Cookie", cookie)])
+      let (a', d', r) := ServerAuth.finishReg authPol st.auth st.domain now freshHex req.body .setup
+      ({ st with auth := a', domain := d' }, r)
+  | .authSignupOptions =>
+      match Auth.startCeremony authPol st.auth now freshHex freshChal .register none none with
+      | .error e => (st, errJson 403 e)
+      | .ok a' =>
+          let body := Json.stringify (.obj [("ceremonyId", .str freshHex), ("challenge", .str (hexEncode freshChal))])
+          ({ st with auth := a' }, Http.jsonResponse 200 body)
+  | .authSignupVerify =>
+      let (a', d', r) := ServerAuth.finishReg authPol st.auth st.domain now freshHex req.body .register
+      ({ st with auth := a', domain := d' }, r)
+  | .authQrStart =>
+      let (fl', r) := ServerFlows.handleQrStart st.flows now freshHex oauthPol.resource; ({ st with flows := fl' }, r)
+  | .authQrApprove =>
+      match resolveUser authPol st now req with
+      | none => (st, errJson 401 "unauthorized")
+      | some (uid, _) => let (a', fl', r) := ServerFlows.handleQrApprove authPol st.auth st.flows now uid freshHex req; ({ st with auth := a', flows := fl' }, r)
+  | .authQrPoll =>
+      let (fl', r) := ServerFlows.handleQrPoll st.flows now req; ({ st with flows := fl' }, r)
+  | .enrollStart =>
+      let (fl', r) := ServerFlows.handleEnrollStart st.flows now freshHex oauthPol.resource req; ({ st with flows := fl' }, r)
+  | .enrollApprove =>
+      match resolveUser authPol st now req with
+      | none => (st, errJson 401 "unauthorized")
+      | some (uid, _) => let (d', fl', r) := ServerFlows.handleEnrollApprove st.domain st.flows now uid freshHex req; ({ st with domain := d', flows := fl' }, r)
+  | .enrollPoll => (st, ServerFlows.handleEnrollPoll st.flows now req)
+  | .apiEvents | .apiTerminal _ | .nodeConnect _ => (st, errJson 400 "handled_in_server_io")
   | .authLoginOptions =>
       match Auth.startCeremony authPol st.auth now freshHex freshChal .login none none with
       | .error e => (st, errJson 400 e)
@@ -126,26 +134,8 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
           let body := Json.stringify (.obj [("ceremonyId", .str freshHex), ("challenge", .str (hexEncode freshChal))])
           ({ st with auth := a' }, Http.jsonResponse 200 body)
   | .authLoginVerify =>
-      match Json.parse req.body with
-      | none => (st, errJson 400 "bad_json")
-      | some j =>
-          let cid := (Json.getStr j "ceremonyId").getD ""
-          let credId := (Json.getStr j "credentialId").getD ""
-          let res :=
-            match Json.getStr j "authenticatorData" >>= WebAuthn.decodeBase64,
-                  Json.getStr j "clientDataJSON" >>= WebAuthn.decodeBase64,
-                  Json.getStr j "signature" >>= WebAuthn.decodeBase64 with
-            | some ad, some cd, some ds =>
-                Auth.finishLoginWebAuthn authPol st.auth now cid credId freshHex ad cd ds
-            | _, _, _ =>
-                let sig := (Json.getStr j "signature").bind hexDecode |>.getD ByteArray.empty
-                Auth.finishLogin authPol st.auth now cid credId freshHex sig
-          match res with
-          | .error e => (st, errJson 401 e)
-          | .ok (a', u) =>
-              let cookie := s!"rc_session={freshHex}; HttpOnly; SameSite=Lax; Path=/"
-              ({ st with auth := a' },
-                Http.jsonResponse 200 (Json.stringify (.obj [("userId", .str u.id)])) [("Set-Cookie", cookie)])
+      let (a', r) := ServerAuth.finishLogin authPol st.auth now freshHex req.body
+      ({ st with auth := a' }, r)
   | .authLogout =>
       let a' := match Http.getCookie req "rc_session" with
         | some tok => Auth.logoutSession st.auth tok | none => st.auth
@@ -163,6 +153,12 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
                 sessions := st.auth.sessions.filter fun s => decide (s.userId ≠ uid) }
               let d' := Domain.deleteAccount st.domain uid
               ({ st with auth := a', domain := d' }, Http.jsonResponse 200 "{\"deleted\":true}")
+          else if req.method = .PATCH then
+            let name := (Json.parse req.body >>= fun j => Json.getStr j "displayName").getD ""
+            if name.isEmpty then (st, errJson 400 "invalid_name")
+            else
+              let a' := { st.auth with users := st.auth.users.map fun u => if u.id = uid then { u with displayName := name } else u }
+              ({ st with auth := a' }, Http.jsonResponse 200 (Json.stringify (.obj [("userId", .str uid), ("displayName", .str name)])))
           else
             let dn := (st.auth.users.find? fun u => decide (u.id = uid)).map (·.displayName) |>.getD uid
             (st, Http.jsonResponse 200 (Json.stringify (.obj [("userId", .str uid), ("displayName", .str dn)])))
@@ -179,6 +175,18 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
             let mine := st.domain.workspaces.filter fun w => (Domain.roleIn w uid).isSome
             let arr := mine.map fun w => Json.Value.obj [("id", .str w.id), ("name", .str w.name)]
             (st, Http.jsonResponse 200 (Json.stringify (.obj [("workspaces", .arr arr)])))
+  | .apiWorkspace wsId =>
+      match resolveUser authPol st now req with
+      | none => (st, errJson 401 "unauthorized")
+      | some (uid, _) =>
+          let (d', r) := ServerFlows.handleWorkspace st.domain uid wsId req
+          ({ st with domain := d' }, r)
+  | .apiWorkspaceMembers wsId =>
+      match resolveUser authPol st now req with
+      | none => (st, errJson 401 "unauthorized")
+      | some (uid, _) =>
+          let (d', r) := ServerFlows.handleWorkspaceMembers st.auth st.domain uid wsId req
+          ({ st with domain := d' }, r)
   | .apiDevices =>
       match resolveUser authPol st now req with
       | none => (st, errJson 401 "unauthorized")
@@ -191,7 +199,7 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
                 let name := (Json.getStr j "name").getD "node"
                 let plat := (Json.getStr j "platform").getD "linux"
                 let pk := (Json.getStr j "pubkey").bind hexDecode |>.getD ByteArray.empty
-                let dev : Domain.Device := ⟨"dev-" ++ freshHex, wsId, name, plat, pk, true, 0⟩
+                let dev : Domain.Device := ⟨"dev-" ++ freshHex, wsId, name, plat, pk, false, 0⟩
                 match Domain.enrollDevice st.domain uid dev with
                 | .error e => (st, errJson 403 e)
                 | .ok d' => ({ st with domain := d' }, Http.jsonResponse 201 (Json.stringify (.obj [("id", .str dev.id)])))
@@ -205,43 +213,33 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
       match resolveUser authPol st now req with
       | none => (st, errJson 401 "unauthorized")
       | some (uid, _) =>
-          if req.method = .DELETE then
+          if req.method = .PATCH then
+            let name := (Json.parse req.body >>= fun j => Json.getStr j "name").getD ""
+            match Domain.renameDevice st.domain uid devId name with
+            | .error e => (st, errJson 403 e)
+            | .ok d' => ({ st with domain := d' }, Http.jsonResponse 200 (Json.stringify (.obj [("id", .str devId), ("name", .str name)])))
+          else if req.method = .DELETE then
             match Domain.deleteDevice st.domain uid devId with
             | .error e => (st, errJson 403 e)
             | .ok d' => ({ st with domain := d' }, Http.jsonResponse 200 "{\"deleted\":true}")
-          else errJson 405 "method_not_allowed" |> fun r => (st, r)
+          else (st, errJson 405 "method_not_allowed")
   | .apiProcesses devId =>
       match resolveUser authPol st now req with
       | none => (st, errJson 401 "unauthorized")
       | some _ =>
-          let ps := st.domain.processes.filter fun p => decide (p.deviceId = devId)
-          let arr := ps.map fun p => Json.Value.obj [("id", .str p.id), ("command", .str p.command)]
+          let arr := (st.domain.processes.filter fun p => decide (p.deviceId = devId)).map fun p =>
+            Json.Value.obj [("id", .str p.id), ("command", .str p.command)]
           (st, Http.jsonResponse 200 (Json.stringify (.obj [("device", .str devId), ("processes", .arr arr)])))
   | .apiTokens =>
       match resolveUser authPol st now req with
       | none => (st, errJson 401 "unauthorized")
       | some (uid, isHuman) =>
-          if !isHuman then (st, errJson 403 "human_session_required")
-          else if req.method = .POST then
-            let pk := (Json.parse req.body >>= fun j => Json.getStr j "pubkey" >>= hexDecode).getD ByteArray.empty
-            if pk.size ≠ 32 then (st, errJson 400 "invalid_ed25519_pubkey")
-            else
-              let k : Auth.ApiKey := ⟨"key-" ++ freshHex, uid, pk, Cap.operator, none, false⟩
-              ({ st with auth := { st.auth with apiKeys := k :: st.auth.apiKeys } },
-                Http.jsonResponse 201 (Json.stringify (.obj [("id", .str k.id)])))
-          else
-            let ks := st.auth.apiKeys.filter fun k => decide (k.userId = uid ∧ !k.revoked)
-            let arr := ks.map fun k => Json.Value.obj [("id", .str k.id)]
-            (st, Http.jsonResponse 200 (Json.stringify (.obj [("keys", .arr arr)])))
+          let (a', r) := ServerAuth.handleTokens st.auth uid freshHex isHuman req; ({ st with auth := a' }, r)
   | .apiToken keyId =>
       match resolveUser authPol st now req with
       | none => (st, errJson 401 "unauthorized")
       | some (uid, isHuman) =>
-          if !isHuman then (st, errJson 403 "human_session_required")
-          else if req.method = .DELETE then
-            let ks := st.auth.apiKeys.map fun k => if k.id = keyId ∧ k.userId = uid then { k with revoked := true } else k
-            ({ st with auth := { st.auth with apiKeys := ks } }, Http.jsonResponse 200 "{\"revoked\":true}")
-          else (st, errJson 405 "method_not_allowed")
+          let (a', r) := ServerAuth.handleToken st.auth uid keyId isHuman req; ({ st with auth := a' }, r)
   | .nodeHeartbeat devId =>
       match Domain.checkHeartbeat st.domain devId with
       | .ok _ => (st, Http.jsonResponse 200 "{\"status\":\"ok\"}")
@@ -249,12 +247,11 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
       | .unknown404 => (st, errJson 404 "unknown_device")
   | .controlPipe _ => (st, errJson 400 "websocket_upgrade_required")
   | .oauthMeta =>
-      let body := Json.stringify (.obj [
+      (st, Http.jsonResponse 200 (Json.stringify (.obj [
         ("issuer", .str oauthPol.resource),
         ("authorization_endpoint", .str (oauthPol.resource ++ "/oauth/authorize")),
         ("token_endpoint", .str (oauthPol.resource ++ "/oauth/token")),
-        ("registration_endpoint", .str (oauthPol.resource ++ "/oauth/register"))])
-      (st, Http.jsonResponse 200 body)
+        ("registration_endpoint", .str (oauthPol.resource ++ "/oauth/register"))])))
   | .oauthRegister =>
       match OAuthMcp.registerClient st.oauth ("cli-" ++ freshHex) with
       | .error e => (st, errJson 400 e)

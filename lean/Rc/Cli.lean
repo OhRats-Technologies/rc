@@ -15,6 +15,11 @@ inductive Command where
   | tui (stateDir : Option String)
   | doctor (stateDir : Option String)
   | upgrade (checkOnly : Bool)
+  | login (baseUrl : Option String)
+  | logout
+  | devices
+  | enroll (baseUrl : Option String) (name : Option String)
+  | service (action : String)
 deriving DecidableEq, Repr
 
 inductive ParseError where
@@ -59,6 +64,19 @@ def parseArgs : List String → Except ParseError Command
   | ["doctor", "--state-dir", dir] => .ok (.doctor (some dir))
   | ["upgrade"] => .ok (.upgrade false)
   | ["upgrade", "--check"] => .ok (.upgrade true)
+  | ["login"] => .ok (.login none)
+  | ["login", "--url", url] => .ok (.login (some url))
+  | ["logout"] => .ok .logout
+  | ["devices"] => .ok .devices
+  | ["enroll"] => .ok (.enroll none none)
+  | ["enroll", "--url", url] => .ok (.enroll (some url) none)
+  | ["enroll", "--name", nm] => .ok (.enroll none (some nm))
+  | ["enroll", "--url", url, "--name", nm] => .ok (.enroll (some url) (some nm))
+  | ["service", act] =>
+      if act == "install" || act == "start" || act == "stop" || act == "status" || act == "uninstall" then
+        .ok (.service act)
+      else .error (.invalidArg "service action" act)
+  | ["service"] => .ok (.service "status")
   | cmd :: _ => .error (.unknownCommand cmd)
 
 def parseErrorText : ParseError → String

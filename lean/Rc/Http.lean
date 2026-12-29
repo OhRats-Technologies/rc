@@ -6,7 +6,7 @@ import Rc.Core
 namespace Rc.Http
 
 inductive Method where
-  | GET | POST | DELETE | PUT | OPTIONS
+  | GET | POST | DELETE | PUT | PATCH | OPTIONS
 deriving DecidableEq, Repr
 
 structure Request where
@@ -29,17 +29,30 @@ inductive Route where
   | status
   | authSetupOptions
   | authSetupVerify
+  | authSignupOptions
+  | authSignupVerify
   | authLoginOptions
   | authLoginVerify
   | authLogout
+  | authQrStart
+  | authQrApprove
+  | authQrPoll
+  | enrollStart
+  | enrollApprove
+  | enrollPoll
   | apiMe
   | apiWorkspaces
+  | apiWorkspace (wsId : String)
+  | apiWorkspaceMembers (wsId : String)
   | apiDevices
   | apiDevice (deviceId : String)
   | apiProcesses (deviceId : String)
   | apiTokens
   | apiToken (keyId : String)
+  | apiEvents
+  | apiTerminal (deviceId : String)
   | nodeHeartbeat (deviceId : String)
+  | nodeConnect (deviceId : String)
   | controlPipe (sessionId : String)
   | oauthMeta
   | oauthRegister
@@ -79,7 +92,7 @@ theorem headers_always_present (status : Nat) (extra : List (String × String))
 
 def parseMethod : String → Option Method
   | "GET" => some .GET | "POST" => some .POST | "DELETE" => some .DELETE
-  | "PUT" => some .PUT | "OPTIONS" => some .OPTIONS | _ => none
+  | "PUT" => some .PUT | "PATCH" => some .PATCH | "OPTIONS" => some .OPTIONS | _ => none
 
 def stripQuery (target : String) : String :=
   String.ofList (target.toList.takeWhile fun c => c ≠ '?')
@@ -101,9 +114,18 @@ def route (req : Request) : Route :=
   else if p = "/api/v1/status" then .status
   else if p = "/api/v1/auth/setup/options" then .authSetupOptions
   else if p = "/api/v1/auth/setup/verify" then .authSetupVerify
+  else if p = "/api/v1/auth/signup/options" then .authSignupOptions
+  else if p = "/api/v1/auth/signup/verify" then .authSignupVerify
   else if p = "/api/v1/auth/login/options" then .authLoginOptions
   else if p = "/api/v1/auth/login/verify" then .authLoginVerify
   else if p = "/api/v1/auth/logout" then .authLogout
+  else if p = "/api/v1/auth/qr/start" then .authQrStart
+  else if p = "/api/v1/auth/qr/approve" then .authQrApprove
+  else if p = "/api/v1/auth/qr/poll" then .authQrPoll
+  else if p = "/api/v1/enroll/start" then .enrollStart
+  else if p = "/api/v1/enroll/approve" then .enrollApprove
+  else if p = "/api/v1/enroll/poll" then .enrollPoll
+  else if p = "/api/v1/events" then .apiEvents
   else if p = "/api/v1/me" then .apiMe
   else if p = "/api/v1/workspaces" then .apiWorkspaces
   else if p = "/api/v1/devices" then .apiDevices
@@ -115,12 +137,25 @@ def route (req : Request) : Route :=
   else if p = "/oauth/revoke" then .oauthRevoke
   else if p = "/mcp" then .mcp
   else match splitChar '/' p with
+    | ["", "api", "v1", "workspaces", wsId] => if wsId.isEmpty then .notFound else .apiWorkspace wsId
+    | ["", "api", "v1", "workspaces", wsId, "members"] => if wsId.isEmpty then .notFound else .apiWorkspaceMembers wsId
     | ["", "api", "v1", "devices", id] => if id.isEmpty then .notFound else .apiDevice id
     | ["", "api", "v1", "processes", dev] => if dev.isEmpty then .notFound else .apiProcesses dev
     | ["", "api", "v1", "tokens", id] => if id.isEmpty then .notFound else .apiToken id
+    | ["", "api", "v1", "terminal", dev] => if dev.isEmpty then .notFound else .apiTerminal dev
     | ["", "api", "v1", "node", "heartbeat", dev] => if dev.isEmpty then .notFound else .nodeHeartbeat dev
+    | ["", "api", "v1", "node", "connect", dev] => if dev.isEmpty then .notFound else .nodeConnect dev
     | ["", "api", "v1", "control", "pipe", sid] => if sid.isEmpty then .notFound else .controlPipe sid
     | _ => .notFound
+
+def queryParam (req : Request) (key : String) : Option String :=
+  match splitChar '?' req.path with
+  | _ :: qs :: _ =>
+      (splitChar '&' qs).findSome? fun kv =>
+        match splitChar '=' kv with
+        | [k, v] => if k = key then some v else none
+        | _ => none
+  | _ => none
 
 def statusReason : Nat → String
   | 200 => "OK" | 201 => "Created" | 400 => "Bad Request" | 401 => "Unauthorized"

@@ -45,9 +45,21 @@ def authViews : String :=
   "<h1 class=\"auth-title\">Sign in to RC</h1>" ++
   "<p class=\"meta\">Passkey authentication.</p>" ++
   "<button class=\"or-button full\" id=\"loginBtn\" type=\"button\">Sign in with passkey</button>" ++
+  "<div style=\"display:flex;gap:16px;align-items:center\">" ++
+  "<button class=\"text-action\" id=\"qrLoginBtn\" type=\"button\">Sign in with phone (QR)</button>" ++
+  "<span id=\"signupRow\" hidden><button class=\"text-action\" id=\"openSignupBtn\" type=\"button\">Create an account</button></span></div>" ++
+  "<div class=\"qr-box\" id=\"qrBox\" hidden><div id=\"qrSvg\"></div><p class=\"meta\">Scan with your phone to sign in without Bluetooth.</p></div>" ++
   "<p class=\"err\" id=\"loginErr\"></p>" ++
-  "<div id=\"signupRow\" hidden><button class=\"text-action\" type=\"button\" onclick=\"showView('setup')\">Create an account</button></div>" ++
-  "</div></main>"
+  "</div></main>" ++
+  -- State 2b: Public Signup
+  "<main id=\"view-signup\" class=\"auth-shell\" hidden><div class=\"ohrats-grid\"></div>" ++
+  "<div class=\"auth-content\"><div class=\"brand\">" ++ rcMarkSvg 32 ++ "<span>RC</span></div>" ++
+  "<h1 class=\"auth-title\">Create account</h1><p class=\"meta\">Register with a passkey.</p>" ++
+  "<form id=\"signupForm\" class=\"auth-form\"><div class=\"field\"><label for=\"signupName\">Display name</label>" ++
+  "<input id=\"signupName\" placeholder=\"Your name\" required></div>" ++
+  "<button class=\"or-button full\" id=\"signupBtn\" type=\"submit\">Create passkey account</button>" ++
+  "<button class=\"text-action\" type=\"button\" onclick=\"showView('login')\">Back to sign in</button>" ++
+  "<p class=\"err\" id=\"signupErr\"></p></form></div></main>"
 
 def appShell : String :=
   "<main id=\"view-app\" class=\"site-shell\" hidden>" ++
@@ -83,7 +95,13 @@ def appShell : String :=
   "<button class=\"icon-btn\" type=\"button\" onclick=\"delAcctDlg.close()\">✕</button></div>" ++
   "<p class=\"meta\">This permanently removes your account, owned workspaces, and enrolled devices.</p>" ++
   "<div class=\"dlg-actions\"><button class=\"or-button ghost\" type=\"button\" onclick=\"delAcctDlg.close()\">Cancel</button>" ++
-  "<button class=\"or-button danger\" id=\"confirmDelAcct\" type=\"button\">Delete account</button></div></dialog>"
+  "<button class=\"or-button danger\" id=\"confirmDelAcct\" type=\"button\">Delete account</button></div></dialog>" ++
+  "<dialog id=\"confirmDlg\"><div class=\"dlg-head\"><h2 class=\"dlg-title\" id=\"confirmTitle\">Confirm</h2>" ++
+  "<button class=\"icon-btn\" type=\"button\" onclick=\"confirmDlg.close()\">✕</button></div>" ++
+  "<p class=\"meta\" id=\"confirmMsg\"></p>" ++
+  "<div class=\"dlg-actions\"><button class=\"or-button ghost\" type=\"button\" onclick=\"confirmDlg.close()\">Cancel</button>" ++
+  "<button class=\"or-button danger\" id=\"confirmOkBtn\" type=\"button\">Delete</button></div></dialog>" ++
+  "<div class=\"ctx-menu\" id=\"ctxMenu\" hidden></div>"
 
 def document (js : String) : String :=
   "<!doctype html><html lang=\"en\" class=\"dark\"><head><meta charset=\"utf-8\">" ++
