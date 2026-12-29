@@ -285,14 +285,12 @@ theorem terminal_absorbing {r : Registry} {active : List ExecId}
   refine ⟨e, ?_, rfl⟩
   show e ∈ r.entries.map (syncEntry active)
   exact List.mem_map.mpr ⟨e, he, syncEntry_terminal h⟩
-
-/-- Design-name alias for `no_replay_after_claim`. -/
+/-- Alias for `no_replay_after_claim`. -/
 theorem no_replay_after_persist {f g : Filter} {target other : ExecId}
     (hclaim : claim f other = some g) (h : claimedId f target) :
     claimedId g target :=
   no_replay_after_claim hclaim h
-
-/-- Design-name alias for `sync_absent_lost` (starting case). -/
+/-- Alias for `sync_absent_lost` (starting case). -/
 theorem sync_absent_becomes_lost {r : Registry} {active : List ExecId} {e : Entry}
     (he : e ∈ r.entries) (hs : e.state = .starting) (ha : e.id ∉ active) :
     ∃ e', e' ∈ (onSync r active).entries ∧ e'.id = e.id ∧ e'.state = .lost :=

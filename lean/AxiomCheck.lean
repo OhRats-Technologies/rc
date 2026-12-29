@@ -93,3 +93,61 @@ end AxiomCheck
 #print axioms Rc.StorageCas.commit_conflict_unchanged
 #print axioms Rc.Step.invariant_preserved
 #print axioms Rc.Step.runEvents_effects_order
+
+-- Phase 2: composition, codecs, transport, lifecycle.
+#print axioms Rc.Composition.spawn_implies_gate
+#print axioms Rc.WireCodec.encTuple_inj
+#print axioms Rc.McpCursor.coalesce_preserves_bytes
+#print axioms Rc.HttpAuthz.unknown_route_denied
+#print axioms Rc.ShellExecutor.pipeline_one_group
+#print axioms Rc.ServiceUnit.execStart_no_unquoted_percent
+#print axioms Rc.Ed25519Verify.rfc8032_test1
+#print axioms Rc.TransportBounds.oversize_closes
+#print axioms Rc.NodeLifecycle.erase_only_on_410_or_uninstall
+#print axioms Rc.InstallerAdmission.admit_requires_exact_url
+
+-- Phase 3: server/domain state machines + runtime glue + burndowns.
+#print axioms Rc.WorkspaceMembership.last_owner_preserved
+#print axioms Rc.DeviceRegistry.revoked_stays_revoked
+#print axioms Rc.ServerSessions.rotation_kills_presented
+#print axioms Rc.OAuthLifecycle.refresh_requires_live_grant
+#print axioms Rc.Config.prod_never_dev
+#print axioms Rc.ProcessPolicy.no_spawn_without_canExecute
+#print axioms Rc.CronParser.parse_total
+#print axioms Rc.TimerHeap.nextWakeup_is_min
+#print axioms Rc.Activation.recover_never_activates_mismatched
+#print axioms Rc.PermissionPolicy.winValid_single_ace
+#print axioms Rc.CliParser.unknown_command_rejected
+#print axioms Rc.QrPairing.claim_single_use_state
+#print axioms Rc.Enrollment.token_single_use
+#print axioms Rc.HttpParse.route_device_id_capture
+#print axioms Rc.Runtime.model_spawn_after_failed_persist_aborts
+#print axioms Rc.Runtime.driveModel_eq_runEvents
+#print axioms Rc.JournalContent.read_content_eq_slice
+#print axioms Rc.JournalContent.append_preserves_invSat
+#print axioms Rc.CalendarProof.civil_roundtrip
+#print axioms Rc.LockCodec.snapshotCanonical_inj
+#print axioms Rc.ShellLexerComplete.tokenize_complete
+#print axioms Rc.ShellChecked.parseChecked_ok_balanced
+
+-- Phase 4: unrepresentable-state subtypes, policies, boundary parsers.
+#print axioms Rc.ValidatedCore.hexDigestOfSha256_val
+#print axioms Rc.ValidatedLock.verifiedTransition_gen_succ
+#print axioms Rc.VerifiedGrant.verifiedMcp_gateOk
+#print axioms Rc.VerifiedGrant.gateOk_trySpawn_ok
+#print axioms Rc.SafePath.safeJoin_no_dotdot
+#print axioms Rc.RateLimit.refill_never_exceeds_cap
+#print axioms Rc.RetryPolicy.delay_le_cap
+#print axioms Rc.Quota.available_correct
+#print axioms Rc.CircuitBreaker.halfOpen_single_probe
+#print axioms Rc.JsonParse.parse_total
+#print axioms Rc.UrlParse.normalize_idempotent
+#print axioms Rc.DerSigParse.parse_encodeDerSig
+#print axioms Rc.Base64.decode_encode_std
+#print axioms Rc.HtmlEscape.unescape_escape_roundtrip
+#print axioms Rc.ShellQuote.unquote_quote_roundtrip
+#print axioms Rc.ShellQuote.buildCommand_words_roundtrip
+#print axioms Rc.TarParse.bad_checksum_rejected
+#print axioms Rc.RetentionPolicy.sweep_idempotent
+#print axioms Rc.AuthzPolicyData.no_row_denies
+#print axioms Rc.StateEncode.decode_encode_snapshot

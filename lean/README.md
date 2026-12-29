@@ -52,3 +52,25 @@ gate that proves its replacement (see repo `ROADMAP.md`, Lean section).
 | `CryptoVerify` | P-256 params + verify glue | generator on-curve by `decide` |
 | `CborDecode` | WebAuthn CBOR parsing | total bounded decoder |
 | `StorageCas` | durable-store CAS | `commit_increments_rev`, `conflict_unchanged` |
+
+## Compile & memory discipline (MANDATORY — swarm OOM incident 2026-12-28)
+
+A 20+-agent swarm running parallel `lake build`s OOMed a 16 GB machine
+(Terminal footprint 77 GB; one stuck `lean` compile). These rules are
+not advisory:
+
+- **Never run `lake build` (whole package) during a swarm.** Compile
+  exactly one file with the wrapper: `lean/scripts/build-module.sh Rc.<Module>`.
+  The wrapper takes a cross-process lock (one compile at a time on the
+  machine, all agents included) and hard-kills after 240 s.
+- **Never run two Lean compiles concurrently**, foreground or background.
+  If the lock is held, the wrapper waits/fails — do not bypass it with a
+  bare `lake env lean` on a second file.
+- **No heavy `decide` on large computations** (big `Fin`/Nat enumerations,
+  long example evaluations) without a small-input sanity check first.
+  Prefer `rfl` on tiny examples; if a compile exceeds ~4 minutes it is
+  wrong, not slow — kill it, simplify the proof/example, retry once.
+- **Unification (serial builds) is the only phase allowed to build the
+  whole `Rc` root**, and then only via `scripts/build-module.sh` per
+  module in sequence, or `check-axioms.sh` (which is sequential). This
+  was added after the incident; do not regress it.
