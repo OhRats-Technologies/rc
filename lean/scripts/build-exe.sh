@@ -38,8 +38,13 @@ for f in rc_crypto rc_crypto_asym; do
 done
 
 set +e
-timeout 900 lake build rc
-link_status=$?
+if command -v timeout >/dev/null 2>&1; then
+  timeout 900 lake build rc
+  link_status=$?
+else
+  lake build rc
+  link_status=$?
+fi
 set -e
 if [ ! -f .lake/build/bin/rc.rsp ]; then
   echo "build-exe: lake produced no rc.rsp (build status $link_status); see lake output above" >&2

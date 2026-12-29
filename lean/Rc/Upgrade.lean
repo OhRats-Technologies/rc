@@ -13,7 +13,7 @@ code-signature vnodes are never invalidated in-place).
 -/
 namespace Rc.Upgrade
 
-def currentVersion : String := "0.21.0"
+def currentVersion : String := "0.21.1"
 def defaultRepo : String := "OhRats-Technologies/rc"
 
 def detectAsset : IO (Option String) := do
@@ -27,7 +27,7 @@ def detectAsset : IO (Option String) := do
     | _ => none
   let archTag := match arch with
     | "arm64" | "aarch64" => some "arm64"
-    | "x86_64" | "amd64" => some "x86_64"
+    | "x86_64" | "amd64" => some "amd64"
     | _ => none
   match osTag, archTag with
   | some o, some a => pure (some s!"rc-{o}-{a}")

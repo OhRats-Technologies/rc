@@ -56,10 +56,6 @@ void rc_forget_fd(int fd) {
     }
 }
 static int rc_pipe(int fds[2]) {
-#if defined(__linux__)
-    return pipe2(fds, O_CLOEXEC);
-#else
-    /* macOS has no pipe2: pipe + FD_CLOEXEC is the equivalent. */
     if (pipe(fds) != 0) return -1;
     for (int i = 0; i < 2; i++) {
         if (fcntl(fds[i], F_SETFD, FD_CLOEXEC) != 0) {
@@ -69,7 +65,6 @@ static int rc_pipe(int fds[2]) {
         }
     }
     return 0;
-#endif
 }
 static void rc_close_if(int fd) { if (fd >= 0) close(fd); }
 /* One env edit: is_set -> setenv(name, val) with owned name copy to free;

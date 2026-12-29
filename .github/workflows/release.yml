@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            asset: rc-linux-x86_64
+            asset: rc-linux-amd64
           - os: macos-15
             asset: rc-darwin-arm64
     steps:
@@ -27,37 +27,50 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
             | sh -s -- -y --default-toolchain "$(cat lean/lean-toolchain)"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Verify axioms and build native binary
+      - name: Verify axioms, build binary, and run E2E wellness checks
         run: |
           sh scripts/check-source-size.sh
           sh lean/scripts/check-axioms.sh
           sh lean/scripts/build-exe.sh
           sh lean/scripts/smoke.sh dist/rc 18099
+          python3 lean/scripts/user-journeys.py dist/rc 18110
           cp dist/rc "${{ matrix.asset }}"
+          tar -czf "${{ matrix.asset }}.tar.gz" -C dist rc
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            ${{ matrix.asset }}.tar.gz
 
   publish:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
-      - name: Generate SHA256SUMS
-        working-directory: release-assets
+      - name: Generate SHA256SUMS and rc-upgrade.json
         run: |
-          chmod +x rc-*
-          sha256sum rc-* > SHA256SUMS
+          cp public/install.sh release-assets/install.sh
+          printf '{\n  "schema": 1,\n  "minimumUpgrader": "0.21.0"\n}\n' > release-assets/rc-upgrade.json
+          cd release-assets
+          chmod +x rc-linux-amd64 rc-darwin-arm64
+          sha256sum rc-linux-amd64 rc-darwin-arm64 rc-linux-amd64.tar.gz rc-darwin-arm64.tar.gz > SHA256SUMS
           cat SHA256SUMS
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            release-assets/rc-* release-assets/SHA256SUMS \
+            release-assets/rc-linux-amd64 \
+            release-assets/rc-darwin-arm64 \
+            release-assets/rc-linux-amd64.tar.gz \
+            release-assets/rc-darwin-arm64.tar.gz \
+            release-assets/SHA256SUMS \
+            release-assets/rc-upgrade.json \
+            release-assets/install.sh \
             --title "RC ${GITHUB_REF_NAME}" \
             --generate-notes

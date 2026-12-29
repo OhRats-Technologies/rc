@@ -45,13 +45,21 @@ def handleLiveMcp (st : ServerRoutes.FullState) (procEnv : LiveMcp.ProcEnv)
             let dev := (Json.getStr args "deviceId").getD "local"
             let argv := Json.getStrs args "argv"
             let cwd := (Json.getStr args "cwd").getD ""
-            match ← LiveMcp.runProcess procEnv dev argv cwd with
+            let idem := Json.getStr args "idempotency_key"
+            let waitMs := (Json.getNat args "wait_ms").getD 0
+            match ← LiveMcp.runProcess procEnv dev argv cwd idem with
             | .error e => pure (ServerRoutes.errJson 400 e)
             | .ok lp =>
-                let body := Json.stringify (.obj [
-                  ("jsonrpc", .str "2.0"),
-                  ("result", .obj [("id", .str lp.id), ("pid", .num lp.handle.pid.toNat), ("state", .str "running")])])
-                pure (Http.jsonResponse 200 body)
+                if waitMs > 0 then
+                  LiveMcp.waitForProc procEnv lp.id waitMs
+                  match ← LiveMcp.readStatusJson procEnv lp.id 0 65536 with
+                  | some body => pure (Http.jsonResponse 200 body)
+                  | none => pure (ServerRoutes.errJson 500 "process_vanished")
+                else
+                  let body := Json.stringify (.obj [
+                    ("jsonrpc", .str "2.0"),
+                    ("result", .obj [("id", .str lp.id), ("pid", .num lp.handle.pid.toNat), ("state", .str "running")])])
+                  pure (Http.jsonResponse 200 body)
           else if tool = "process_status" then
             let id := (Json.getStr args "id").getD ""
             let cur := (Json.getNat args "cursor").getD 0
@@ -80,10 +88,41 @@ def handleLiveMcp (st : ServerRoutes.FullState) (procEnv : LiveMcp.ProcEnv)
           else pure (ServerRoutes.errJson 400 "unknown_tool")
         else pure (ServerRoutes.errJson 400 "unknown_mcp_method")
 
+def parseContentLength (headersPart : String) : Nat :=
+  (headersPart.splitOn "\r\n").foldl (fun acc line =>
+    let low := String.ofList (line.toList.map Char.toLower)
+    if low.startsWith "content-length:" then
+      let v := Http.trimWs (String.ofList (line.toList.drop 15))
+      (ServerRoutes.parseNatSimple v).getD acc
+    else acc) 0
+
+def readFullRequest (fd : UInt32) (maxReqBytes : Nat) : IO (Option ByteArray) := do
+  let rec loop (buf : ByteArray) (fuel : Nat) : IO (Option ByteArray) := do
+    if buf.size ≥ maxReqBytes then return some buf
+    match fuel with
+    | 0 => return if buf.isEmpty then none else some buf
+    | f + 1 =>
+        let s := (String.fromUTF8? buf).getD ""
+        let parts := s.splitOn "\r\n\r\n"
+        if parts.length ≥ 2 then
+          let hdr := parts.head!
+          let need := parseContentLength hdr
+          let bodyBytes := buf.size - min buf.size (hdr.toUTF8.size + 4)
+          if bodyBytes ≥ need then return some buf
+        match ← RealFFI.pollFd fd 1000 with
+        | some true =>
+            match ← RealFFI.socketRead fd (maxReqBytes - buf.size).toUInt32 with
+            | some chunk =>
+                if chunk.size == 0 then return if buf.isEmpty then none else some buf
+                else loop (buf ++ chunk) f
+            | none => return if buf.isEmpty then none else some buf
+        | _ => return if buf.isEmpty then none else some buf
+  loop ByteArray.empty 64
+
 def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
     (procEnv : LiveMcp.ProcEnv) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.OAuthPolicy)
     (maxReqBytes cols rows : Nat) (fd : UInt32) : IO Unit := do
-  match ← RealFFI.socketRead fd maxReqBytes.toUInt32 with
+  match ← readFullRequest fd maxReqBytes with
   | none => let _ ← RealFFI.fdClose fd; pure ()
   | some bs =>
       let st ← ref.get

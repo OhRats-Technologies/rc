@@ -56,9 +56,11 @@ fi
 tar -xzf "$TMPDIR_PATH/$ASSET" -C "$TMPDIR_PATH"
 test -f "$TMPDIR_PATH/rc" || { echo "archive does not contain rc binary" >&2; exit 1; }
 install -m 0755 "$TMPDIR_PATH/rc" "$BIN_DIR/rc.tmp.$$"
+rm -f "$BIN_DIR/rc"
 mv -f "$BIN_DIR/rc.tmp.$$" "$BIN_DIR/rc"
 
 "$BIN_DIR/rc" version >/dev/null || { echo "installed binary failed self-test" >&2; exit 1; }
-echo "installed $BIN_DIR/rc"
-echo "server:  rc serve [PORT]"
-echo "node:    rc run --state-dir ~/.config/rc INSTANCE (see lean/DELETION-MAP.md for wiring status)"
+echo "installed $BIN_DIR/rc ($("$BIN_DIR/rc" version))"
+echo "tui:     rc"
+echo "server:  rc serve 8080"
+echo "upgrade: rc upgrade"

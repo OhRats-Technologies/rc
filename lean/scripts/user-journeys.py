@@ -223,14 +223,21 @@ try:
     st, _, body = req("POST", "/mcp", {"method": "tools/call", "params": {"name": "process_run", "arguments": {"deviceId": "local", "argv": ["/bin/sleep", "30"]}}}, headers=auth_h)
     sid_exec = json.loads(body)["result"]["id"]
     assert req("POST", "/mcp", {"method": "tools/call", "params": {"name": "process_cancel", "arguments": {"id": sid_exec, "signal": "TERM"}}}, headers=auth_h)[0] == 200
+    # Single-round-trip process_run with wait_ms + idempotency_key deduplication
+    st, _, b1 = req("POST", "/mcp", {"method": "tools/call", "params": {"name": "process_run", "arguments": {"deviceId": "local", "argv": ["/bin/echo", "fast"], "wait_ms": 500, "idempotency_key": "run1:c1"}}}, headers=auth_h)
+    r1 = json.loads(b1)["result"]
+    assert st == 200 and r1["state"] == "exited" and r1["exitCode"] == 0 and any("fast" in c["data"] for c in r1["chunks"]), r1
+    st, _, b2 = req("POST", "/mcp", {"method": "tools/call", "params": {"name": "process_run", "arguments": {"deviceId": "local", "argv": ["/bin/echo", "fast"], "wait_ms": 500, "idempotency_key": "run1:c1"}}}, headers=auth_h)
+    assert st == 200 and json.loads(b2)["result"]["id"] == r1["id"]
     # Replay old rt1 -> revokes entire family -> at2 now rejected 403!
     assert req("POST", "/oauth/token", {"grant_type": "refresh_token", "refresh_token": rt1})[0] == 400
     assert req("POST", "/mcp", {"method": "tools/call", "params": {"name": "process_run", "arguments": {"deviceId": "local", "argv": ["/bin/echo", "no"]}}}, headers=auth_h)[0] == 403
-    # Live image_view
-    with open(os.path.join(DATA_DIR, "sample.txt"), "wb") as f:
-        f.write(b"IMG!")
-    st, _, body = req("POST", "/mcp", {"method": "tools/call", "params": {"name": "image_view", "arguments": {"path": "sample.txt"}}})
-    assert st == 200 and json.loads(body)["result"]["bytes"] == 4
+    # Live image_view (PNG magic -> MCP content: [{type:"image", mimeType:"image/png"}])
+    with open(os.path.join(DATA_DIR, "sample.png"), "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\nDATA")
+    st, _, body = req("POST", "/mcp", {"method": "tools/call", "params": {"name": "image_view", "arguments": {"path": "sample.png"}}})
+    img_res = json.loads(body)["result"]
+    assert st == 200 and img_res["bytes"] == 12 and img_res["mimeType"] == "image/png" and img_res["content"][0]["type"] == "image"
     assert req("POST", "/mcp", {"method": "tools/call", "params": {"name": "image_view", "arguments": {"path": "../etc/passwd"}}})[0] == 404
     print("Journey 3 (OAuth PKCE + Refresh Reuse Revoke + Live MCP run/input/status/cancel/image): OK")
 
