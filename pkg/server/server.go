@@ -36,16 +36,16 @@ type Config struct {
 }
 
 type Server struct {
-	cfg        Config
-	httpSrv    *http.Server
-	registry   *DeviceRegistry
-	events     *EventHub
-	mcp        *McpHandler
-	auth       *authstore.Store
-	nodes      *NodeHub
-	control    *controlHub
-	processes  *processHub
-	assetVer   string
+	cfg         Config
+	httpSrv     *http.Server
+	registry    *DeviceRegistry
+	events      *EventHub
+	mcp         *McpHandler
+	auth        *authstore.Store
+	nodes       *NodeHub
+	control     *controlHub
+	processes   *processHub
+	assetVer    string
 	stopReaper  chan struct{}
 	reapOnce    sync.Once
 	oauthRegLim *ipRateLimiter
@@ -73,11 +73,11 @@ func New(cfg Config) *Server {
 	mcp.local = cfg.Development
 
 	s := &Server{
-		cfg:        cfg,
-		registry:   reg,
-		events:     events,
-		mcp:        mcp,
-		nodes:      nodes,
+		cfg:         cfg,
+		registry:    reg,
+		events:      events,
+		mcp:         mcp,
+		nodes:       nodes,
 		assetVer:    computeAssetVersion(cfg.AssetsDir),
 		stopReaper:  make(chan struct{}),
 		oauthRegLim: newIPRateLimiter(30, time.Minute),

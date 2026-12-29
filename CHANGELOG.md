@@ -2,6 +2,13 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.20.24] - 2026-12-28
+
+- Allow same-origin HTML form submissions carrying `Sec-Fetch-Site: same-origin`
+  with `Origin: null` under `Referrer-Policy: no-referrer`.
+- Fix `gofmt` alignment in `pkg/server/server.go` and passkey algorithm constant
+  in `pkg/server/security_hardening_test.go`.
+
 ## [0.20.23] - 2026-12-28
 
 - Provision a dedicated personal workspace per account during setup and public

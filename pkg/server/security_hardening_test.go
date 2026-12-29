@@ -13,7 +13,7 @@ func TestSecurityHardeningServerChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.auth.AddPasskey(alice.ID, "Key", []byte("cred-secret-id-1234"), []byte("pub"), "es256"); err != nil {
+	if _, err := srv.auth.AddPasskey(alice.ID, "Key", []byte("cred-secret-id-1234"), []byte("pub"), -7); err != nil {
 		t.Fatal(err)
 	}
 	ws, err := srv.auth.CreateWorkspace("Private", alice.ID)
@@ -79,6 +79,27 @@ func TestSecurityHardeningServerChecks(t *testing.T) {
 	res, _ = oauthDo(t, http.DefaultClient, req)
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("same-origin workspace create = %d, want 201", res.StatusCode)
+	}
+
+	// Same-origin HTML form POST under Referrer-Policy: no-referrer sends Origin: null + Sec-Fetch-Site: same-origin.
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/api/v1/workspaces", strings.NewReader(`{"name":"FormPost"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "null")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.AddCookie(sessCookie)
+	res, _ = oauthDo(t, http.DefaultClient, req)
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("same-origin no-referrer form post = %d, want 201", res.StatusCode)
+	}
+
+	// Origin: null without Sec-Fetch-Site: same-origin must still be rejected.
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/api/v1/workspaces", strings.NewReader(`{"name":"NullNoFetch"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "null")
+	req.AddCookie(sessCookie)
+	res, _ = oauthDo(t, http.DefaultClient, req)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("null origin without fetch metadata = %d, want 403", res.StatusCode)
 	}
 
 	// 4. Invalid invite roles must return 400 rather than coercing to operator.

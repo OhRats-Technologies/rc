@@ -45,7 +45,7 @@ func (s *Server) enforceCookieCSRF(next http.Handler) http.Handler {
 
 func (s *Server) sameOriginWebSocket(req *http.Request) bool {
 	origin := strings.TrimSpace(req.Header.Get("Origin"))
-	if origin == "" {
+	if origin == "" || origin == "null" {
 		return false
 	}
 	return s.sameOriginRequest(req)
@@ -75,12 +75,17 @@ func usesCookieAuth(req *http.Request) bool {
 }
 
 func (s *Server) sameOriginRequest(req *http.Request) bool {
-	if fetchSite := strings.ToLower(strings.TrimSpace(req.Header.Get("Sec-Fetch-Site"))); fetchSite != "" {
+	fetchSite := strings.ToLower(strings.TrimSpace(req.Header.Get("Sec-Fetch-Site")))
+	origin := strings.TrimSpace(req.Header.Get("Origin"))
+	if fetchSite != "" {
 		if fetchSite != "same-origin" {
 			return false
 		}
+		if origin == "" || origin == "null" {
+			return true
+		}
+		return s.originAllowed(req, origin)
 	}
-	origin := strings.TrimSpace(req.Header.Get("Origin"))
 	if origin == "" {
 		return true
 	}
