@@ -70,26 +70,41 @@ def decodeChain (j : Json.Value) : Option (LockChain.WorkspaceChain × ByteArray
   let sig ← (Json.getStr j "sig").bind GrantWire.hexDecode
   pure (⟨wsId, initial, origin, rpId, trs⟩, sig)
 
-def handleLockSync (e : Enrollment.Entry) (lockRef : LockRef) (j : Json.Value) : IO Unit := do
+/-- Effective server pin: the durably pinned key, or — only when storage had
+none — the frame-carried key from the configured server (TOFU, persisted via
+`pinUplinkServerKey`, which never overwrites). `none` = no usable pin. -/
+def effectiveServerPin (e : Enrollment.Entry) (j : Json.Value) : IO (Option ByteArray) := do
+  if e.serverPubkeyHex.isEmpty then
+    match (Json.getStr j "serverPubkey").bind GrantWire.hexDecode with
+    | some pk =>
+        if pk.size == 32 then do
+          let _ ← Enrollment.pinUplinkServerKey e.url e.deviceId (hexEncode pk)
+          pure (some pk)
+        else pure none
+    | none => pure none
+  else match GrantWire.hexDecode e.serverPubkeyHex with
+    | some pk => pure (if pk.size == 32 then some pk else none)
+    | none => pure none
+
+def applyLockSync (e : Enrollment.Entry) (lockRef : LockRef) (j : Json.Value) (pk : ByteArray) : IO Unit := do
   match decodeChain j with
   | none => IO.eprintln s!"rc-node [{e.deviceId}]: malformed lock.sync ignored"
   | some (chain, sig) =>
-      match GrantWire.hexDecode e.serverPubkeyHex with
-      | none => IO.eprintln s!"rc-node [{e.deviceId}]: lock.sync ignored (no pinned server key; re-enroll)"
-      | some pk =>
-          if pk.size != 32 then
-            IO.eprintln s!"rc-node [{e.deviceId}]: lock.sync ignored (invalid pinned server key)"
-          else
-            let cur ← lockRef.get
-            match NodeLockStore.applySync cur chain e.deviceId e.workspaceId pk sig with
-            | .error err => IO.eprintln s!"rc-node [{e.deviceId}]: lock.sync rejected: {err}"
-            | .ok (vs, o, r, g) =>
-                match NodeLockStore.lockPath (← Enrollment.configDir) e.deviceId with
-                | none => IO.eprintln s!"rc-node [{e.deviceId}]: unsafe device id, lock not persisted"
-                | some path =>
-                    let ok ← NodeLockStore.saveLock path vs o r g
-                    if ok then lockRef.set (some (vs, o, r, g))
-                    else IO.eprintln s!"rc-node [{e.deviceId}]: lock persist failed, sync not adopted"
+      let cur ← lockRef.get
+      match NodeLockStore.applySync cur chain e.deviceId e.workspaceId pk sig with
+      | .error err => IO.eprintln s!"rc-node [{e.deviceId}]: lock.sync rejected: {err}"
+      | .ok (vs, o, r, g) =>
+          match NodeLockStore.lockPath (← Enrollment.configDir) e.deviceId with
+          | none => IO.eprintln s!"rc-node [{e.deviceId}]: unsafe device id, lock not persisted"
+          | some path =>
+              let ok ← NodeLockStore.saveLock path vs o r g
+              if ok then lockRef.set (some (vs, o, r, g))
+              else IO.eprintln s!"rc-node [{e.deviceId}]: lock persist failed, sync not adopted"
+
+def handleLockSync (e : Enrollment.Entry) (lockRef : LockRef) (j : Json.Value) : IO Unit := do
+  match ← effectiveServerPin e j with
+  | some pk => applyLockSync e lockRef j pk
+  | none => IO.eprintln s!"rc-node [{e.deviceId}]: lock.sync ignored (no valid pinned server key; re-enroll)"
 
 def frameGrant (j : Json.Value) :
     Option (Permit.McpGrant × ByteArray × ByteArray × String × String × String) := do
@@ -197,7 +212,7 @@ def handleServerExec (e : Enrollment.Entry) (env : LiveMcp.ProcEnv) (lockRef : L
   let ownerUser := (Json.getStr j "ownerUser").getD ""
   let expiresAt := (Json.getNat j "expiresAt").getD 0
   let now : WallMs := ⟨← FFI.nowMs⟩
-  match GrantWire.hexDecode e.serverPubkeyHex, (Json.getStr j "serverSig").bind GrantWire.hexDecode,
+  match ← effectiveServerPin e j, (Json.getStr j "serverSig").bind GrantWire.hexDecode,
         ← lockRef.get with
   | some pk, some sig, some (vs, _, _, _) =>
       let sigOk := pk.size = 32 && !nonce.isEmpty && !ownerUser.isEmpty && now.ms < expiresAt &&

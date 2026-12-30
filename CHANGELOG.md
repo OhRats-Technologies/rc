@@ -2,6 +2,14 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.25.1] - 2026-12-30
+
+### Fixes
+- Node lock-sync pin healing: enrollments predating server-key pinning now TOFU-pin the server Ed25519 key from the first signed `lock.sync` frame (persisted durably, never overwrites an existing pin). Previously such nodes stayed ONLINE but silently rejected every grant (`grant_not_recognized`) and never spawned terminal PTYs.
+- Web: dialog close buttons use `data-close-dlg` bindings instead of inline `onclick` handlers (blocked by the page CSP).
+- Consent page: restored `auth-form` layout, aligned checkbox rows, grouped Approve/Cancel actions.
+- CLI: `rc update [--check]` is now an alias for `rc upgrade` (single-binary build has one self-update path).
+
 ## [0.25.0] - 2026-12-30
 
 - Restore standard remote MCP: strict JSON-RPC 2.0/Streamable HTTP envelopes

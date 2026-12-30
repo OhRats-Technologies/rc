@@ -107,7 +107,8 @@ def lockSyncFrame (st : ServerTypes.FullState) (seed : ByteArray) (wsId : String
     ("origin", .str chain.origin), ("rpId", .str chain.rpId),
     ("initial", LockWire.encSnapshot chain.initial),
     ("transitions", .arr (chain.transitions.map LockWire.encTransition)),
-    ("sig", .str (hexEncode sig))]))
+    ("sig", .str (hexEncode sig)),
+    ("serverPubkey", .str (hexEncode (FFI.ed25519Pub seed)))]))
 
 
 end Rc.ServerControl

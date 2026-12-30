@@ -212,7 +212,8 @@ def handleApiProcesses (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (iden
                       ("ownerUser", .str p.userId),
                       ("expiresAt", .num ((now.ms + 120000 : Nat) : Int)),
                       ("waitSeconds", .num (waitSeconds : Int)),
-                      ("serverSig", .str (hexEncode sig))])
+                      ("serverSig", .str (hexEncode sig)),
+                      ("serverPubkey", .str ident.pubHex)])
                     match ← LiveBridge.callNodeRequest hub node reqId frame ((waitSeconds + 15) * 1000) with
                     | none => writeRespClose fd (ServerRoutes.errJson 504 "node_exec_timeout")
                     | some raw =>

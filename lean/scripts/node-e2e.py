@@ -395,8 +395,10 @@ def main():
         assert server_pub, _poll
         # Launch real `rc run` NodeAgent with Ed25519 private seed + pinned server key
         enr_path = os.path.join(cfg_dir, "enrollment.json")
+        # Deliberately omit serverPubkey: pre-pinning enrollments (like fermac's)
+        # must TOFU-pin from the first lock.sync frame and still verify grants.
         with open(enr_path, "w") as f:
-            json.dump({"url": BASE, "deviceId": dev_id, "workspaceId": ws_id, "name": "fermac-e2e", "key": seed_hex, "serverPubkey": server_pub}, f)
+            json.dump({"url": BASE, "deviceId": dev_id, "workspaceId": ws_id, "name": "fermac-e2e", "key": seed_hex}, f)
         node = subprocess.Popen([BIN, "run"], env={**os.environ, "RC_CONFIG_DIR": cfg_dir}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for _ in range(40):
             ds = json.loads(req("GET", "/api/v1/devices", headers=auth_h)[1])["devices"]

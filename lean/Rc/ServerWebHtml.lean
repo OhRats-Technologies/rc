@@ -23,23 +23,23 @@ def icoUser : String := "<svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" f
 
 def dialogs (wsOptions originEsc : String) : String :=
   "<dialog id=\"enrollDlg\"><div class=\"dlg-head\"><h2 class=\"dlg-title\">Enroll a computer</h2>" ++
-  "<button class=\"icon-btn\" type=\"button\" onclick=\"enrollDlg.close()\">✕</button></div>" ++
+  "<button class=\"icon-btn\" type=\"button\" data-close-dlg=\"enrollDlg\">✕</button></div>" ++
   "<div class=\"auth-form\">" ++
   "<div class=\"field\"><label for=\"enrWs\">Target workspace</label><select id=\"enrWs\">" ++ wsOptions ++ "</select></div>" ++
   "<p class=\"meta\">Run on the computer you want to connect, then approve the browser link it prints:</p>" ++
   "<pre class=\"code-box\" id=\"enrCmd\">curl -fsSL https://github.com/OhRats-Technologies/rc/releases/latest/download/install.sh | sh\n" ++
   "rc enroll --url " ++ originEsc ++ "\nrc service install</pre>" ++
-  "<div class=\"dlg-actions\"><button class=\"or-button ghost\" type=\"button\" onclick=\"enrollDlg.close()\">Close</button>" ++
+  "<div class=\"dlg-actions\"><button class=\"or-button ghost\" type=\"button\" data-close-dlg=\"enrollDlg\">Close</button>" ++
   "<button class=\"or-button\" id=\"copyEnrollBtn\" type=\"button\">Copy commands</button></div></div></dialog>" ++
   "<dialog id=\"delAcctDlg\"><div class=\"dlg-head\"><h2 class=\"dlg-title\">Delete account</h2>" ++
-  "<button class=\"icon-btn\" type=\"button\" onclick=\"delAcctDlg.close()\">✕</button></div>" ++
+  "<button class=\"icon-btn\" type=\"button\" data-close-dlg=\"delAcctDlg\">✕</button></div>" ++
   "<p class=\"meta\">This permanently removes your account, owned workspaces, and enrolled devices.</p>" ++
-  "<div class=\"dlg-actions\"><button class=\"or-button ghost\" type=\"button\" onclick=\"delAcctDlg.close()\">Cancel</button>" ++
+  "<div class=\"dlg-actions\"><button class=\"or-button ghost\" type=\"button\" data-close-dlg=\"delAcctDlg\">Cancel</button>" ++
   "<button class=\"or-button danger\" id=\"confirmDelAcct\" type=\"button\">Delete account</button></div></dialog>" ++
   "<dialog id=\"confirmDlg\"><div class=\"dlg-head\"><h2 class=\"dlg-title\" id=\"confirmTitle\">Confirm</h2>" ++
-  "<button class=\"icon-btn\" type=\"button\" onclick=\"confirmDlg.close()\">✕</button></div>" ++
+  "<button class=\"icon-btn\" type=\"button\" data-close-dlg=\"confirmDlg\">✕</button></div>" ++
   "<p class=\"meta\" id=\"confirmMsg\"></p>" ++
-  "<div class=\"dlg-actions\"><button class=\"or-button ghost\" type=\"button\" onclick=\"confirmDlg.close()\">Cancel</button>" ++
+  "<div class=\"dlg-actions\"><button class=\"or-button ghost\" type=\"button\" data-close-dlg=\"confirmDlg\">Cancel</button>" ++
   "<button class=\"or-button danger\" id=\"confirmOkBtn\" type=\"button\">Delete</button></div></dialog>" ++
   "<div class=\"ctx-menu\" id=\"ctxMenu\" hidden></div>"
 
