@@ -77,13 +77,13 @@ def renderSidebar (u : Auth.User) (ws : List Domain.Workspace)
   "<button class=\"icon-btn\" id=\"signOutBtn\" aria-label=\"Sign out\" title=\"Sign out\">" ++ ServerWebHtml.icoSignOut ++ "</button></div></aside>"
 
 def renderShell (u : Auth.User) (ws : List Domain.Workspace)
-    (ds : List (Domain.Device × TerminalGate.DevicePresence)) (activeNav activeDev body : String) : String :=
+    (ds : List (Domain.Device × TerminalGate.DevicePresence)) (origin activeNav activeDev body : String) : String :=
   let wsOpts := ws.foldl (fun a w => a ++ "<option value=\"" ++ htmlEsc w.id ++ "\">" ++ htmlEsc w.name ++ "</option>") ""
   "<main class=\"site-shell\">" ++ renderSidebar u ws ds activeNav activeDev ++
   "<section class=\"main-stage\"><div class=\"page\" id=\"pageRoot\">" ++ body ++ "</div></section></main>" ++
-  ServerWebHtml.dialogs wsOpts
+  ServerWebHtml.dialogs wsOpts (htmlEsc origin)
 
-def renderBody : PageState → String
+def renderBody (origin : String) : PageState → String
   | .setup tokReq =>
       let tokField := if tokReq then
         "<div class=\"field\"><label for=\"setupTok\">Setup token</label><input id=\"setupTok\" type=\"password\" required></div>"
@@ -132,9 +132,15 @@ def renderBody : PageState → String
         "<div class=\"metric\"><span class=\"metric-k\">Offline</span><span class=\"metric-v\">" ++ toString offCnt ++ "</span></div>" ++
         "<div class=\"metric\"><span class=\"metric-k\">Workspaces</span><span class=\"metric-v\">" ++ toString ws.length ++ "</span></div></div>" ++
         "<table class=\"tbl\"><thead><tr><th>Node</th><th>Platform</th><th>Status</th></tr></thead><tbody>" ++ rows ++ "</tbody></table>"
-      renderShell u ws ds "devices" "" body
-  | .device u ws ds d p origin =>
+      renderShell u ws ds origin "devices" "" body
+  | .device u ws ds d p devOrigin =>
       let on := isOnline p
+      let cliSec := if on then
+        "<div class=\"section\"><h2>Run command</h2><pre class=\"code-box\">rc run " ++ htmlEsc d.id ++ " -- uname -a</pre>" ++
+        "<p class=\"meta\">Use Terminal above for a live shell, or run commands from any CLI signed in to " ++ htmlEsc devOrigin ++ ".</p></div>"
+      else
+        "<div class=\"section\"><h2>Reconnect this device</h2><pre class=\"code-box\">rc service start\n# or foreground:\nrc run</pre>" ++
+        "<p class=\"meta\">Already enrolled as " ++ htmlEsc d.id ++ ". Use Enroll device only to register a separate computer.</p></div>"
       let body := "<div class=\"page-head\"><div><p class=\"eyebrow\">Device · " ++ htmlEsc (wsNameOf ws d.workspaceId) ++ "</p>" ++
         "<h1 class=\"page-title\">" ++ htmlEsc d.name ++ "</h1></div><div class=\"head-actions\">" ++
         "<span class=\"stat-pill" ++ (if on then " on" else "") ++ "\"><span class=\"dot" ++ (if on then " on" else "") ++ "\"></span>" ++
@@ -142,8 +148,8 @@ def renderBody : PageState → String
         "<button class=\"or-button danger\" id=\"delDevBtn\" data-dev=\"" ++ htmlEsc d.id ++ "\">Delete</button></div></div>" ++
         "<div id=\"termMount\"></div>" ++
         "<div class=\"section\"><h2>Identity</h2><p class=\"mono\">ID: " ++ htmlEsc d.id ++ " &nbsp;·&nbsp; Platform: " ++ htmlEsc d.platform ++ "</p></div>" ++
-        "<div class=\"section\"><h2>Connect from CLI</h2><pre class=\"code-box\">curl -fsSL https://github.com/OhRats-Technologies/rc/releases/latest/download/install.sh | sh\nrc enroll --url " ++ htmlEsc origin ++ " --name " ++ htmlEsc d.name ++ "\nrc service install</pre></div>"
-      renderShell u ws ds "devices" d.id body
+        cliSec
+      renderShell u ws ds devOrigin "devices" d.id body
   | .access u ws ds w mems =>
       let rows := mems.foldl (fun a (uid, dn, role) =>
         a ++ "<tr><td><strong>" ++ htmlEsc dn ++ "</strong><span class=\"sub-txt mono\">" ++ htmlEsc uid ++ "</span></td>" ++
@@ -155,7 +161,7 @@ def renderBody : PageState → String
         "<div class=\"field\" style=\"width:130px\"><label>Role</label><select id=\"memRole\"><option value=\"operator\">operator</option><option value=\"viewer\">viewer</option><option value=\"owner\">owner</option></select></div>" ++
         "<button class=\"or-button\" type=\"submit\">Add</button></form><p class=\"err\" id=\"memErr\"></p>" ++
         "<table class=\"tbl\"><thead><tr><th>Member</th><th>Role</th><th></th></tr></thead><tbody>" ++ rows ++ "</tbody></table>"
-      renderShell u ws ds "devices" "" body
+      renderShell u ws ds origin "devices" "" body
   | .api u ws ds keys =>
       let rows := if keys.isEmpty then "<tr><td colspan=\"2\" class=\"meta\">No API keys registered.</td></tr>"
         else keys.foldl (fun a k => a ++ "<tr><td class=\"mono\">" ++ htmlEsc k.id ++ "</td><td style=\"text-align:right\"><button class=\"text-action\" data-rev=\"" ++ htmlEsc k.id ++ "\">Revoke</button></td></tr>") ""
@@ -163,11 +169,11 @@ def renderBody : PageState → String
         "<p class=\"meta\">Ed25519 proof-of-possession keys. Private keys are generated in your browser and never stored on RC.</p>" ++
         "<div id=\"newKeyBox\" hidden class=\"section\"><h2>One-time private key (copy now)</h2><pre class=\"code-box\" id=\"newKeyTxt\"></pre></div>" ++
         "<table class=\"tbl\"><thead><tr><th>Key ID</th><th></th></tr></thead><tbody>" ++ rows ++ "</tbody></table>"
-      renderShell u ws ds "api" "" body
-  | .mcp u ws ds origin =>
+      renderShell u ws ds origin "api" "" body
+  | .mcp u ws ds mcpOrigin =>
       let body := "<div class=\"page-head\"><div><h1 class=\"page-title\">MCP</h1></div></div>" ++
         "<p class=\"meta\">Remote Model Context Protocol endpoint with OAuth 2.1 PKCE and passkey-backed execution grants.</p>" ++
-        "<div class=\"section\"><h2>Endpoint</h2><pre class=\"code-box\">" ++ htmlEsc (origin ++ "/mcp") ++ "</pre></div>" ++
+        "<div class=\"section\"><h2>Endpoint</h2><pre class=\"code-box\">" ++ htmlEsc (mcpOrigin ++ "/mcp") ++ "</pre></div>" ++
         "<div class=\"section\"><h2>Tools</h2><table class=\"tbl\"><tbody>" ++
         "<tr><td class=\"mono\">machines_list</td><td class=\"meta\">List enrolled computers (observe)</td></tr>" ++
         "<tr><td class=\"mono\">process_run</td><td class=\"meta\">Start process with wait_ms &amp; idempotency_key (terminal)</td></tr>" ++
@@ -175,20 +181,20 @@ def renderBody : PageState → String
         "<tr><td class=\"mono\">process_input</td><td class=\"meta\">Write exact bytes or EOF</td></tr>" ++
         "<tr><td class=\"mono\">process_cancel</td><td class=\"meta\">Send INT, TERM, or KILL</td></tr>" ++
         "<tr><td class=\"mono\">image_view</td><td class=\"meta\">View an image asset (observe)</td></tr></tbody></table></div>"
-      renderShell u ws ds "mcp" "" body
+      renderShell u ws ds mcpOrigin "mcp" "" body
   | .account u ws ds =>
       let body := "<div class=\"page-head\"><div><p class=\"eyebrow\">Account</p>" ++
         "<h1 class=\"page-title\" id=\"acctTitle\" style=\"cursor:text\" title=\"Click to rename\">" ++ htmlEsc u.displayName ++ "</h1></div></div>" ++
         "<div class=\"section\"><h2>Identity</h2><p class=\"mono\">User ID: " ++ htmlEsc u.id ++ "</p></div>" ++
         "<div class=\"section\"><h2>Danger zone</h2><p class=\"meta\">Deleting your account removes owned workspaces and enrolled devices.</p>" ++
         "<div><button class=\"or-button danger\" id=\"openDelAcct\">Delete account</button></div></div>"
-      renderShell u ws ds "" "" body
+      renderShell u ws ds origin "" "" body
 
-def renderDocument (ps : PageState) : String :=
+def renderDocument (ps : PageState) (origin : String := "https://rc.ohrats.party") : String :=
   "<!doctype html><html lang=\"en\" class=\"dark\"><head><meta charset=\"utf-8\">" ++
   "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>RC</title>" ++
   "<style>" ++ ServerWebCss.stylesheet ++ "</style></head><body>" ++
-  renderBody ps ++ "<script>" ++ ServerWebJs.script ++ "</script></body></html>"
+  renderBody origin ps ++ "<script>" ++ ServerWebJs.script ++ "</script></body></html>"
 
 /-! ### Theorems -/
 

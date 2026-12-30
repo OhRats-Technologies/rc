@@ -5,23 +5,17 @@ import Rc.Json
 import Rc.WebAuthn
 import Rc.HttpClient
 import Rc.WsRelay
+import Rc.Enrollment
 import Rc.NodeClient
 
 /-!
-# Rc.NodeAgent: Outbound Ed25519-authenticated TLS/WS Node agent (`rc run`)
+# Rc.NodeAgent: Multi-uplink Ed25519-authenticated TLS/WS Node agent (`rc run`)
 
-Connects an enrolled computer to its control-plane server over RFC 6455
-WebSocket (`/api/v1/node/connect/:deviceId`) with Ed25519 proof-of-possession,
-bridges remote terminal sessions to a local PTY, executes exact-argv remote
-commands (`exec.run` → `exec.result`), and clears enrollment on HTTP 410.
+Connects an enrolled computer simultaneously to every paired RC server/account
+in `~/.config/rc/enrollment.json`, bridging interactive PTY terminals and
+exact-argv remote commands, and removing only the revoked uplink on HTTP 410.
 -/
 namespace Rc.NodeAgent
-
-structure Enrollment where
-  url : String
-  deviceId : String
-  name : String
-  privKeyHex : String
 
 def hexDecode (s : String) : Option ByteArray :=
   let cs := s.toList
@@ -36,19 +30,21 @@ def hexDecode (s : String) : Option ByteArray :=
       | _, _ => none
     go cs []
 
-def loadEnrollment : IO (Option Enrollment) := do
-  let p := (← NodeClient.configDir) ++ "/enrollment.json"
-  try
-    let raw ← IO.FS.readFile p
-    match Json.parse raw with
-    | some j =>
-        match Json.getStr j "url", Json.getStr j "deviceId" with
-        | some u, some id =>
-            if u.isEmpty || id.isEmpty then pure none
-            else pure (some ⟨u, id, (Json.getStr j "name").getD id, (Json.getStr j "key").getD ""⟩)
-        | _, _ => pure none
-    | none => pure none
-  catch _ => pure none
+def popHeaders (e : Enrollment.Entry) : IO String := do
+  match hexDecode e.privKeyHex with
+  | some seed =>
+      if seed.size == 32 then
+        let ts ← FFI.nowMs
+        let nonce := hexEncode (← FFI.freshBytes 16)
+        let path := s!"/api/v1/node/connect/{e.deviceId}"
+        let bodyHash := hexEncode (FFI.sha256 ByteArray.empty)
+        let msg := s!"GET\n{path}\n{ts}\n{nonce}\n{bodyHash}".toUTF8
+        match FFI.ed25519Sign seed msg with
+        | some sig =>
+            return s!"X-RC-Timestamp: {ts}\r\nX-RC-Nonce: {nonce}\r\nX-RC-Signature: {hexEncode sig}\r\n"
+        | none => return ""
+      else return ""
+  | none => return ""
 
 def sendMasked (h : UInt32) (op : WsRelay.WsOpcode) (payload : ByteArray) : IO Bool := do
   let mask ← FFI.freshBytes 4
@@ -72,23 +68,7 @@ def readHttpHeader (h : UInt32) : IO (Option (String × ByteArray)) := do
             | _ => pure none
   go ByteArray.empty 32
 
-def popHeaders (e : Enrollment) : IO String := do
-  match hexDecode e.privKeyHex with
-  | some seed =>
-      if seed.size == 32 then
-        let ts ← FFI.nowMs
-        let nonce := hexEncode (← FFI.freshBytes 16)
-        let path := s!"/api/v1/node/connect/{e.deviceId}"
-        let bodyHash := hexEncode (FFI.sha256 ByteArray.empty)
-        let msg := s!"GET\n{path}\n{ts}\n{nonce}\n{bodyHash}".toUTF8
-        match FFI.ed25519Sign seed msg with
-        | some sig =>
-            return s!"X-RC-Timestamp: {ts}\r\nX-RC-Nonce: {nonce}\r\nX-RC-Signature: {hexEncode sig}\r\n"
-        | none => return ""
-      else return ""
-  | none => return ""
-
-def connectWs (e : Enrollment) : IO (Except String (UInt32 × ByteArray)) := do
+def connectWs (e : Enrollment.Entry) : IO (Except String (UInt32 × ByteArray)) := do
   match HttpClient.parseUrl e.url with
   | none => pure (.error s!"invalid URL: {e.url}")
   | some u =>
@@ -236,23 +216,45 @@ partial def bridgeLoop (h : UInt32) (ptyRef : IO.Ref (Option ActivePty)) (buf : 
       | none => return
       | some bs => if bs.size == 0 then return else bridgeLoop h ptyRef (buf ++ bs)
 
-partial def runLoop (e : Enrollment) : IO UInt32 := do
-  IO.println s!"rc-node: connecting {e.name} ({e.deviceId}) to {e.url}"
+partial def runLoop (e : Enrollment.Entry) (revokedFlag : IO.Ref Bool) : IO Unit := do
+  IO.println s!"rc-node [{e.name}/{e.deviceId}]: connecting to {e.url}"
   match ← connectWs e with
   | .error "revoked" =>
-      IO.eprintln "rc-node: device revoked (410 Gone); clearing local enrollment"
-      try IO.FS.removeFile ((← NodeClient.configDir) ++ "/enrollment.json") catch _ => pure ()
-      pure 0
+      IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: revoked (410 Gone); removing uplink"
+      revokedFlag.set true
   | .error err =>
-      IO.eprintln s!"rc-node: {err}; retrying in 3s"
-      IO.sleep 3000; runLoop e
+      IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: {err}; retrying in 3s"
+      IO.sleep 3000; runLoop e revokedFlag
   | .ok (h, leftover) =>
-      IO.println s!"rc-node: online ({e.deviceId})"
+      IO.println s!"rc-node [{e.name}/{e.deviceId}]: online"
       let ptyRef ← IO.mkRef (none : Option ActivePty)
       try bridgeLoop h ptyRef leftover finally
         if let some p ← ptyRef.get then closePty p
         let _ ← RealFFI.tlsClose h
-      IO.eprintln "rc-node: disconnected; reconnecting in 3s"
-      IO.sleep 3000; runLoop e
+      IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: disconnected; reconnecting in 3s"
+      IO.sleep 3000; runLoop e revokedFlag
+
+/-- Run one concurrent dedicated task per enrolled server/account uplink.
+Each task owns its own single-writer `revokedFlag` so the supervisor thread
+processes 410 revocations serially with zero shared-ref write races. -/
+partial def runAll (es : List Enrollment.Entry) : IO UInt32 := do
+  let mut items : List (Enrollment.Entry × IO.Ref Bool × IO.Ref Bool × Task (Except IO.Error Unit)) := []
+  for e in es do
+    let revFlag ← IO.mkRef false
+    let handledFlag ← IO.mkRef false
+    let t ← IO.asTask (prio := .dedicated) (runLoop e revFlag)
+    items := (e, revFlag, handledFlag, t) :: items
+  let rec supervise : IO UInt32 := do
+    let mut anyAlive := false
+    for (e, revFlag, handledFlag, t) in items do
+      if (← revFlag.get) && !(← handledFlag.get) then
+        let _ ← Enrollment.remove e.url e.deviceId
+        handledFlag.set true
+      if !(← IO.hasFinished t) then anyAlive := true
+    if !anyAlive then pure 0
+    else
+      IO.sleep 250
+      supervise
+  supervise
 
 end Rc.NodeAgent

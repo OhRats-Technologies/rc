@@ -230,6 +230,10 @@ def main():
             raise AssertionError("device did not reconnect ONLINE after server restart")
         print("E2E 5 (Server Restart: OAuth tokens & device survive + Ed25519 Node reconnect): OK")
 
+        # Verify zero-duplicate Web Enroll UI + /devices/:id omits `rc enroll`
+        dev_page = req("GET", f"/devices/{dev_id}", headers=auth_h)[1]
+        assert b"rc enroll" not in dev_page.split(b"<dialog")[0], "device detail page should not show duplicate-creating rc enroll snippet"
+
         # 6. QR Login -> CLI `rc devices` + `rc run DEV -- ARGV` + `rc logout` + 410 tombstone
         qr_code = json.loads(req("POST", "/api/v1/auth/qr/start", {})[1])["code"]
         assert req("POST", "/api/v1/auth/qr/approve", {"code": qr_code}, headers=auth_h)[0] == 200
@@ -246,7 +250,43 @@ def main():
         node2 = subprocess.Popen([BIN, "run"], env={**os.environ, "RC_CONFIG_DIR": cfg_dir}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         assert node2.wait(timeout=8) == 0 and not os.path.exists(enr_path)
         print("E2E 6 (QR Login -> `rc devices` -> `rc run DEV -- ARGV` -> `rc logout` -> 410 cleanup): OK")
-        print("\nALL 6 FULL-STACK REAL E2E LOOPS PASSED.")
+
+        # 7. Multi-uplink simultaneous pairing (2 uplinks on 1 daemon; revoking 1 keeps the other ONLINE!)
+        seed_a, pub_a = make_ed25519_seed_pub(cfg_dir)
+        seed_b, pub_b = make_ed25519_seed_pub(cfg_dir)
+        c_a = json.loads(req("POST", "/api/v1/enroll/start", {"name": "multi-a", "platform": "macOS / arm64", "pubkey": pub_a})[1])["code"]
+        dev_a = json.loads(req("POST", "/api/v1/enroll/approve", {"code": c_a, "workspaceId": ws_id}, headers=auth_h)[1])["deviceId"]
+        c_b = json.loads(req("POST", "/api/v1/enroll/start", {"name": "multi-b", "platform": "macOS / arm64", "pubkey": pub_b})[1])["code"]
+        dev_b = json.loads(req("POST", "/api/v1/enroll/approve", {"code": c_b, "workspaceId": ws_id}, headers=auth_h)[1])["deviceId"]
+        with open(enr_path, "w") as f:
+            json.dump({"enrollments": [
+                {"url": BASE, "deviceId": dev_a, "workspaceId": ws_id, "name": "multi-a", "key": seed_a},
+                {"url": BASE, "deviceId": dev_b, "workspaceId": ws_id, "name": "multi-b", "key": seed_b},
+            ]}, f)
+        node = subprocess.Popen([BIN, "run"], env={**os.environ, "RC_CONFIG_DIR": cfg_dir}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        for _ in range(40):
+            ds = json.loads(req("GET", "/api/v1/devices", headers=auth_h)[1])["devices"]
+            on_set = {d["id"] for d in ds if d["online"]}
+            if dev_a in on_set and dev_b in on_set: break
+            time.sleep(0.15)
+        else:
+            raise AssertionError("multi-uplink rc run failed to bring BOTH uplinks ONLINE")
+        # Revoke only dev_a -> reconnect cycle drops dev_a from enrollment.json while dev_b stays ONLINE!
+        node.terminate(); node.wait(timeout=5); node = None
+        assert req("DELETE", f"/api/v1/devices/{dev_a}", headers=auth_h)[0] == 200
+        node = subprocess.Popen([BIN, "run"], env={**os.environ, "RC_CONFIG_DIR": cfg_dir}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        for _ in range(40):
+            if os.path.exists(enr_path):
+                cur = json.load(open(enr_path))
+                if len(cur.get("enrollments", [])) == 1 and cur["enrollments"][0]["deviceId"] == dev_b:
+                    ds = json.loads(req("GET", "/api/v1/devices", headers=auth_h)[1])["devices"]
+                    if any(d["id"] == dev_b and d["online"] for d in ds): break
+            time.sleep(0.15)
+        else:
+            raise AssertionError("410 on uplink A did not preserve uplink B ONLINE!")
+        node.terminate(); node.wait(timeout=5); node = None
+        print("E2E 7 (Multi-uplink concurrent `rc run` + selective 410 removal): OK")
+        print("\nALL 7 FULL-STACK REAL E2E LOOPS PASSED.")
     finally:
         if node: node.terminate()
         srv.terminate(); srv.wait(timeout=5)

@@ -1,286 +1,277 @@
-import Rc.FFI
-import Rc.RealFFI
 import Rc.Core
 import Rc.Prog
 import Rc.Replay
 import Rc.Lease
 import Rc.Journal
+import Rc.Exec
+import Rc.RealFFI
+import Rc.FFI
 import Rc.WebAuthn
-import Rc.Qr
+import Rc.Enrollment
+import Rc.NodeClient
 import Rc.TuiModal
 import Rc.Tui
-import Rc.Exec
+import Rc.TuiClient
 
 /-!
-# Rc.TuiApp: Interactive live terminal TUI over `Rc.Tui` + `Rc.Exec` (`Prog`)
-
-- Enters alternate screen + raw TTY mode when stdin/stdout is a TTY.
-- Polls stdin and active child stdout pipes at 30ms cadence: live output streams
-  into each session's `Rc.Journal` and renders in real time.
-- Supports `/` inline slash-command autocomplete, `Ctrl-P` Command Palette,
-  `Tab`/`d` searchable Computers picker, and `p` Pair modal with real ISO QR +
-  OSC-52 clipboard copy (`c`).
+# Rc.TuiApp: Interactive native-TTY loop for the RC Control-Plane TUI Dashboard
 -/
 namespace Rc.TuiApp
 
-structure LiveSession where
-  execId : String
-  command : String
-  handle : Prog.ProcHandle
-  lease : Lease.Lease
-  journal : Journal.Journal
-  status : Tui.ProcStatus
+open Rc.Tui
+open Rc.TuiModal
 
 structure AppEnv where
   stateDir : String
   nodeName : String
-  pairUrl : String
+  envUrl : String
   policy : Lease.LeasePolicy
   journalLimit : Nat
   hLim : 0 < journalLimit
   readChunk : Nat
 
-def toProcRow (s : LiveSession) : Tui.ProcRow :=
-  let bs := Exec.flattenJournal s.journal
-  let text := (String.fromUTF8? bs).getD (hexEncode bs)
-  let lines := if text.isEmpty then [] else (text.replace "\r" "").splitOn "\n"
-  ⟨s.execId, s.command, s.handle.pid.toNat, s.status, bs.size, lines⟩
+structure LiveRun where
+  execId : String
+  deviceId : String
+  command : String
+  handle : Prog.ProcHandle
+  stdoutFd : Option UInt32
+  journal : Journal.Journal
+  status : RunStatus
 
-def drainSession (env : AppEnv) (s : LiveSession) : IO LiveSession := do
-  match s.status with
-  | .running =>
-      match ← RealFFI.pollFd s.handle.outFd 0 with
-      | some true =>
-          match ← RealFFI.socketRead s.handle.outFd env.readChunk.toUInt32 with
-          | none =>
-              match ← RealFFI.processWait s.handle.pid with
-              | some code => pure { s with status := .exited code.toInt, lease := .closed }
-              | none => pure { s with status := .lost, lease := .closed }
-          | some bs =>
-              if bs.size == 0 then
-                match ← RealFFI.processWait s.handle.pid with
-                | some code => pure { s with status := .exited code.toInt, lease := .closed }
-                | none => pure { s with status := .lost, lease := .closed }
-              else
-                pure { s with journal := Journal.append s.journal .stdout bs }
-      | _ => pure s
-  | _ => pure s
+inductive ActiveFlow where
+  | none
+  | enroll (base code url seedHex : String) (nextPollMs : Nat)
+  | login (base code url : String) (nextPollMs : Nat)
 
-def drainAll (env : AppEnv) (ref : IO.Ref (List LiveSession)) : IO Unit := do
-  let ss ← ref.get
-  let ss' ← ss.mapM (drainSession env)
-  ref.set ss'
+def splitCmd (line : String) : List String :=
+  (line.splitOn " ").filter fun s => !s.isEmpty
 
-def spawnCommand (env : AppEnv) (regRef : IO.Ref Replay.Registry)
-    (sessRef : IO.Ref (List LiveSession)) (cmd : String) : IO String := do
-  let argv := Exec.splitWords cmd
-  if argv.isEmpty then pure "empty command"
-  else do
-    let now ← FFI.nowMs
-    let seq := max 1 now
-    let reg ← regRef.get
-    let plan : Prog.SpawnPlan := ⟨argv, "", [], none⟩
-    let exec : ∀ {β : Type}, Prog.Op β → IO β := Exec.execOpIO env.stateDir
-    match ← Prog.interpIO exec (Replay.startProg reg "tui" seq plan) with
-    | .error msg => pure s!"error: {msg}"
-    | .ok (reg', h) => do
-        regRef.set reg'
-        match h.inFd with
-        | some fd => let _ ← Prog.interpIO exec (Prog.act (.closeFd fd))
-        | none => pure ()
-        let lease := Lease.create env.policy ⟨now⟩ .managed
-        let j := Journal.empty env.journalLimit env.hLim
-        let eid := Replay.execIdOf "tui" seq
-        sessRef.modify (· ++ [⟨eid, cmd, h, lease, j, .running⟩])
-        pure s!"started {eid} (pid {h.pid})"
+def tailLines (bs : ByteArray) (maxLines : Nat) : List String :=
+  let s := (String.fromUTF8? bs).getD ""
+  let ls := (s.splitOn "\n").filter fun l => !l.isEmpty
+  if ls.length > maxLines then ls.drop (ls.length - maxLines) else ls
 
-def stopSelected (env : AppEnv) (sessRef : IO.Ref (List LiveSession)) (idx : Nat) : IO String := do
-  let ss ← sessRef.get
-  match ss[idx]? with
-  | none => pure "no session selected"
-  | some s =>
-      match s.status with
-      | .running =>
-          let exec : ∀ {β : Type}, Prog.Op β → IO β := Exec.execOpIO env.stateDir
-          let _ ← Prog.interpIO exec (Prog.act (.signalTree s.handle .term))
-          pure s!"sent SIGTERM to {s.execId}"
-      | _ => pure s!"{s.execId} already stopped"
+def runToView (r : LiveRun) : CmdRun :=
+  let bs := r.journal.chunks.foldl (fun acc c => acc ++ c.data) ByteArray.empty
+  ⟨r.execId, r.deviceId, r.command, r.handle.pid.toNat, r.status, r.journal.totalBytes, tailLines bs 40⟩
 
-def shutdownSessions (env : AppEnv) (sessRef : IO.Ref (List LiveSession)) : IO Unit := do
+def osc52Copy (text : String) : IO Unit := do
+  let b64 := WebAuthn.encodeBase64Std text.toUTF8
+  IO.print s!"\x1b]52;c;{b64}\x07"
+  (← IO.getStdout).flush
+
+def drainLive (env : AppEnv) (runs : List LiveRun) : IO (List LiveRun) := do
+  let mut out : List LiveRun := []
+  for r in runs do
+    if r.status != .running then out := r :: out
+    else
+      let mut j := r.journal
+      let mut st := r.status
+      if let some fd := r.stdoutFd then
+        match ← RealFFI.pollFd fd 0 with
+        | some true =>
+            match ← RealFFI.socketRead fd env.readChunk.toUInt32 with
+            | some bs =>
+                if bs.size > 0 then j := Journal.append j .stdout bs
+                else
+                  let code := (← RealFFI.processWait r.handle.pid).map (fun c => (c.toInt : Int)) |>.getD 0
+                  st := .exited code
+            | none =>
+                let code := (← RealFFI.processWait r.handle.pid).map (fun c => (c.toInt : Int)) |>.getD 0
+                st := .exited code
+        | _ => pure ()
+      out := { r with journal := j, status := st } :: out
+  pure out.reverse
+
+def spawnLocal (env : AppEnv) (devId cmd : String) (seq : Nat) : IO (Option LiveRun) := do
+  let argv := splitCmd cmd
+  if argv.isEmpty then return none
+  let plan : Prog.SpawnPlan := ⟨argv, "", [], none⟩
   let exec : ∀ {β : Type}, Prog.Op β → IO β := Exec.execOpIO env.stateDir
-  for s in ← sessRef.get do
-    if s.status == .running then
-      let _ ← Prog.interpIO exec (Prog.act (.killTree s.handle))
-      let _ ← Prog.interpIO exec (Prog.act (.waitProc s.handle))
+  match ← Prog.interpIO exec (Replay.startProg Replay.Registry.empty "tui" seq plan) with
+  | .ok (_, h) =>
+      let fd ← RealFFI.osStdoutFd h.pid
+      pure (some ⟨s!"tui-{seq}", devId, cmd, h, fd, Journal.empty env.journalLimit env.hLim, .running⟩)
+  | .error _ => pure none
 
-def mkPairUri (baseUrl : String) : IO String := do
-  let edPub ← FFI.freshBytes 32
-  let xPub ← FFI.freshBytes 32
-  let nonce ← FFI.freshBytes 16
-  pure (Qr.formatUri ⟨baseUrl, edPub, xPub, nonce, Cap.operator⟩)
+def refreshData (env : AppEnv) (plat : String) (st : TuiState) :
+    IO (TuiState × Option TuiClient.SessionInfo) := do
+  let enrs ← Enrollment.loadAll
+  let uplinks := enrs.map fun e => (⟨e.url, e.deviceId, e.name⟩ : UplinkView)
+  let sess? ← TuiClient.loadSessionInfo
+  let baseUrl ← TuiClient.resolveServerUrl env.envUrl
+  match sess? with
+  | none =>
+      let cs := TuiClient.buildComputers env.nodeName plat enrs []
+      let st' := { st with auth := .signedOut baseUrl, uplinks := uplinks, computers := cs, selected := clampIndex cs.length st.selected }
+      pure (st', none)
+  | some s =>
+      match ← TuiClient.fetchRemoteComputers s with
+      | .ok remote =>
+          let cs := TuiClient.buildComputers env.nodeName plat enrs remote
+          let st' := { st with auth := .signedIn s.url s.userId, uplinks := uplinks, computers := cs, selected := clampIndex cs.length st.selected, statusMsg := "synced" }
+          pure (st', some s)
+      | .error e =>
+          let cs := TuiClient.buildComputers env.nodeName plat enrs []
+          let st' := { st with auth := .signedIn s.url s.userId, uplinks := uplinks, computers := cs, selected := clampIndex cs.length st.selected, statusMsg := s!"sync: {e}" }
+          pure (st', some s)
 
-def copyOsc52 (text : String) : IO Unit := do
-  let b64 := WebAuthn.encodeBase64Url text.toUTF8
-  let out ← IO.getStdout
-  out.write ("\x1b]52;c;" ++ b64 ++ "\x07").toUTF8
-  out.flush
-
-def writeScreen (s : String) : IO Unit := do
-  let out ← IO.getStdout
-  out.write ("\x1b[?2026h\x1b[H" ++ s ++ "\x1b[J\x1b[?2026l").toUTF8
-  out.flush
-
-def runSlashCmd (env : AppEnv) (sessRef : IO.Ref (List LiveSession))
-    (st : Tui.TuiState) (cmd : String) : IO (Option Tui.TuiState) := do
-  let st := Tui.stepTui (Tui.stepTui st .closeCompose) .closeOverlay
-  match cmd with
-  | "/devices" => pure (some (Tui.stepTui st .openDevices))
-  | "/pair" => do
-      let uri ← mkPairUri env.pairUrl
-      pure (some (Tui.stepTui st (.togglePair uri)))
-  | "/stop" => do
-      let msg ← stopSelected env sessRef st.selected
-      pure (some (Tui.stepTui st (.setStatus msg)))
-  | "/clear" => do
-      sessRef.modify (·.filter fun s => decide (s.status = .running))
-      pure (some (Tui.stepTui st (.setStatus "cleared exited sessions")))
-  | "/help" => pure (some (Tui.stepTui st .toggleHelp))
-  | "/quit" => pure none
-  | other => pure (some (Tui.stepTui st (.setStatus s!"unknown command: {other}")))
-
-def isArrowDown (bs : ByteArray) : Bool :=
-  bs.size ≥ 3 && bs.data.getD 0 0 == 27 && bs.data.getD 2 0 == 'B'.toNat.toUInt8
-
-def isArrowUp (bs : ByteArray) : Bool :=
-  bs.size ≥ 3 && bs.data.getD 0 0 == 27 && bs.data.getD 2 0 == 'A'.toNat.toUInt8
-
-partial def eventLoop (env : AppEnv) (regRef : IO.Ref Replay.Registry)
-    (sessRef : IO.Ref (List LiveSession)) (lastRef : IO.Ref String)
-    (st : Tui.TuiState) : IO Unit := do
-  drainAll env sessRef
-  let rows := (← sessRef.get).map toProcRow
-  let st := Tui.stepTui st (.setProcs rows)
-  let (cols, rowsN) := (← RealFFI.ttySize).getD (100, 28)
-  let frame := Tui.renderAnsi st cols rowsN
-  if frame != (← lastRef.get) then do
-    lastRef.set frame
-    writeScreen frame
-  match ← RealFFI.pollFd 0 30 with
-  | some true =>
-      match ← RealFFI.socketRead 0 16 with
-      | none => pure ()
-      | some bs =>
-          if bs.size == 0 then pure ()
-          else
-            let b0 := bs.data.getD 0 0
-            if b0 == 3 then pure () -- Ctrl-C
-            else match st.overlay with
-            | .pair uri =>
-                if b0 == 27 && bs.size == 1 then
-                  eventLoop env regRef sessRef lastRef (Tui.stepTui st .closeOverlay)
-                else if b0 == 'c'.toNat.toUInt8 then do
-                  copyOsc52 uri
-                  eventLoop env regRef sessRef lastRef (Tui.stepTui st (.setStatus "copied pair URL"))
-                else eventLoop env regRef sessRef lastRef st
-            | .help =>
-                if (b0 == 27 && bs.size == 1) || b0 == '?'.toNat.toUInt8 || b0 == 'q'.toNat.toUInt8 then
-                  eventLoop env regRef sessRef lastRef (Tui.stepTui st .closeOverlay)
-                else eventLoop env regRef sessRef lastRef st
-            | .devices q cur =>
-                if b0 == 27 && bs.size == 1 then eventLoop env regRef sessRef lastRef (Tui.stepTui st .closeOverlay)
-                else if isArrowDown bs || b0 == 14 then eventLoop env regRef sessRef lastRef (Tui.stepTui st .overlayDown)
-                else if isArrowUp bs || b0 == 16 then eventLoop env regRef sessRef lastRef (Tui.stepTui st .overlayUp)
-                else if b0 == 13 || b0 == 10 then
-                  match (TuiModal.filterDevices st.devices q)[cur]? with
-                  | some d => eventLoop env regRef sessRef lastRef (Tui.stepTui (Tui.stepTui st (.selectTarget d.id)) (.setStatus s!"target: {d.name}"))
-                  | none => eventLoop env regRef sessRef lastRef (Tui.stepTui st .closeOverlay)
-                else if b0 == 127 || b0 == 8 then eventLoop env regRef sessRef lastRef (Tui.stepTui st .overlayBack)
-                else if 32 ≤ b0.toNat && b0.toNat < 127 then eventLoop env regRef sessRef lastRef (Tui.stepTui st (.overlayType (Char.ofNat b0.toNat)))
-                else eventLoop env regRef sessRef lastRef st
-            | .palette q cur =>
-                if b0 == 27 && bs.size == 1 then eventLoop env regRef sessRef lastRef (Tui.stepTui st .closeOverlay)
-                else if isArrowDown bs || b0 == 14 then eventLoop env regRef sessRef lastRef (Tui.stepTui st .overlayDown)
-                else if isArrowUp bs || b0 == 16 then eventLoop env regRef sessRef lastRef (Tui.stepTui st .overlayUp)
-                else if b0 == 13 || b0 == 10 then
-                  match (TuiModal.filterSlash q)[cur]? with
-                  | some sc => match ← runSlashCmd env sessRef st sc.cmd with
-                      | some st' => eventLoop env regRef sessRef lastRef st'
+partial def run (env : AppEnv) : IO UInt32 := do
+  let plat ← NodeClient.detectPlatform
+  let baseUrl ← TuiClient.resolveServerUrl env.envUrl
+  let init0 : TuiState := ⟨env.nodeName, .signedOut baseUrl, [], [], 0, [], .none, .normal, ""⟩
+  let (initSt, initSess) ← refreshData env plat init0
+  let stRef ← IO.mkRef initSt
+  let sessRef ← IO.mkRef initSess
+  let liveRef ← IO.mkRef ([] : List LiveRun)
+  let remRef ← IO.mkRef ([] : List CmdRun)
+  let flowRef ← IO.mkRef ActiveFlow.none
+  let seqRef ← IO.mkRef (1 : Nat)
+  let lastFrameRef ← IO.mkRef ""
+  let isRaw ← RealFFI.ttyRaw true
+  if isRaw then
+    IO.print "\x1b[?1049h\x1b[?25l"
+    (← IO.getStdout).flush
+  try
+    let rec loop : IO UInt32 := do
+      let lives ← drainLive env (← liveRef.get)
+      liveRef.set lives
+      let rems ← remRef.get
+      let st ← stRef.get
+      let allRuns := lives.map runToView ++ rems
+      let st := { st with runs := allRuns }
+      stRef.set st
+      -- Poll active enroll/login QR flow non-blockingly every 2s
+      let now ← FFI.nowMs
+      match ← flowRef.get with
+      | .enroll base code url seed nextMs =>
+          if now ≥ nextMs then
+            match ← TuiClient.pollEnroll base code env.nodeName seed with
+            | .ok (some e) =>
+                flowRef.set .none
+                let (st', s') ← refreshData env plat (stepTui st (.setOverlayPhase (.enroll (.approved s!"Enrolled {e.name} ({e.deviceId})"))))
+                stRef.set st'; sessRef.set s'
+            | .ok none => flowRef.set (.enroll base code url seed (now + 2000))
+            | .error err =>
+                flowRef.set .none
+                stRef.set (stepTui st (.setOverlayPhase (.enroll (.failed err))))
+      | .login base code url nextMs =>
+          if now ≥ nextMs then
+            match ← TuiClient.pollLogin base code with
+            | .ok (some s) =>
+                flowRef.set .none
+                let (st', s') ← refreshData env plat (stepTui st (.setOverlayPhase (.login (.approved s!"Signed in as {s.userId}"))))
+                stRef.set st'; sessRef.set s'
+            | .ok none => flowRef.set (.login base code url (now + 2000))
+            | .error err =>
+                flowRef.set .none
+                stRef.set (stepTui st (.setOverlayPhase (.login (.failed err))))
+      | .none => pure ()
+      let (cols, rows) := (← RealFFI.ttySize).getD (100, 30)
+      let frame := renderAnsi (← stRef.get) cols rows
+      if frame != (← lastFrameRef.get) then
+        IO.print frame; (← IO.getStdout).flush; lastFrameRef.set frame
+      if !isRaw then return 0
+      match ← RealFFI.pollFd 0 30 with
+      | some true =>
+          match ← RealFFI.socketRead 0 16 with
+          | some bs =>
+              if bs.size == 0 then return 0
+              let b0 := bs.data.getD 0 0
+              let st ← stRef.get
+              match st.inputMode with
+              | .command buf =>
+                  if b0 == 27 then stRef.set (stepTui st .closeCommand); loop
+                  else if b0 == 13 || b0 == 10 then
+                    stRef.set (stepTui st .closeCommand)
+                    let cmd := buf.trimAscii.toString
+                    if !cmd.isEmpty then
+                      let n ← seqRef.get; seqRef.set (n + 1)
+                      match selectedComputer st with
+                      | some c =>
+                          if c.isLocal then
+                            if let some lr ← spawnLocal env c.id cmd n then
+                              liveRef.set (lr :: (← liveRef.get))
+                          else
+                            match ← sessRef.get with
+                            | none => stRef.set (stepTui (← stRef.get) (.setStatus "sign in first (press l)"))
+                            | some s =>
+                                match ← TuiClient.execRemote s c.id (splitCmd cmd) with
+                                | .ok (code, out) =>
+                                    let rr : CmdRun := ⟨s!"rem-{n}", c.id, cmd, 0, .exited code, out.toUTF8.size, tailLines out.toUTF8 40⟩
+                                    remRef.set (rr :: (← remRef.get))
+                                | .error err =>
+                                    let rr : CmdRun := ⟨s!"rem-{n}", c.id, cmd, 0, .failed err, 0, []⟩
+                                    remRef.set (rr :: (← remRef.get))
                       | none => pure ()
-                  | none => eventLoop env regRef sessRef lastRef (Tui.stepTui st .closeOverlay)
-                else if b0 == 127 || b0 == 8 then eventLoop env regRef sessRef lastRef (Tui.stepTui st .overlayBack)
-                else if 32 ≤ b0.toNat && b0.toNat < 127 then eventLoop env regRef sessRef lastRef (Tui.stepTui st (.overlayType (Char.ofNat b0.toNat)))
-                else eventLoop env regRef sessRef lastRef st
-            | .none =>
-                match st.inputMode with
-                | .compose buf idx =>
-                    if b0 == 27 && bs.size == 1 then
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st .closeCompose)
-                    else if isArrowDown bs then
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st .slashDown)
-                    else if isArrowUp bs then
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st .slashUp)
-                    else if b0 == 13 || b0 == 10 then
-                      if buf.startsWith "/" then
-                        let ms := TuiModal.filterSlash buf
-                        let chosen := (ms[idx]?).map (·.cmd) |>.getD buf
-                        match ← runSlashCmd env sessRef st chosen with
-                        | some st' => eventLoop env regRef sessRef lastRef st'
-                        | none => pure ()
-                      else do
-                        let msg ← spawnCommand env regRef sessRef buf
-                        let st' := Tui.stepTui (Tui.stepTui st .closeCompose) (.setStatus msg)
-                        eventLoop env regRef sessRef lastRef st'
-                    else if b0 == 127 || b0 == 8 then
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st .backspace)
-                    else if 32 ≤ b0.toNat && b0.toNat < 127 then
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st (.typeChar (Char.ofNat b0.toNat)))
-                    else eventLoop env regRef sessRef lastRef st
-                | .normal =>
-                    if b0 == 'q'.toNat.toUInt8 then pure ()
-                    else if b0 == 16 then -- Ctrl-P
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st .openPalette)
-                    else if b0 == 9 || b0 == 'd'.toNat.toUInt8 then -- Tab or d
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st .openDevices)
-                    else if b0 == '/'.toNat.toUInt8 then
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st (.openCompose "/"))
-                    else if b0 == 'n'.toNat.toUInt8 || b0 == ':'.toNat.toUInt8 then
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st (.openCompose ""))
-                    else if b0 == 'j'.toNat.toUInt8 || isArrowDown bs then
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st .nextProc)
-                    else if b0 == 'k'.toNat.toUInt8 || isArrowUp bs then
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st .prevProc)
-                    else if b0 == '?'.toNat.toUInt8 then
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st .toggleHelp)
-                    else if b0 == 'p'.toNat.toUInt8 then do
-                      let uri ← mkPairUri env.pairUrl
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st (.togglePair uri))
-                    else if b0 == 'x'.toNat.toUInt8 then do
-                      let msg ← stopSelected env sessRef st.selected
-                      eventLoop env regRef sessRef lastRef (Tui.stepTui st (.setStatus msg))
-                    else eventLoop env regRef sessRef lastRef st
-  | _ => eventLoop env regRef sessRef lastRef st
-
-def run (env : AppEnv) : IO UInt32 := do
-  let devs : List TuiModal.DeviceView := [⟨"local", env.nodeName, "local", true, true⟩]
-  let init : Tui.TuiState := ⟨env.nodeName, false, false, devs, "local", [], 0, .none, .normal, ""⟩
-  let rawOk ← RealFFI.ttyRaw true
-  if !rawOk then do
-    IO.println (Tui.renderAnsi init 100 28)
-    pure 0
-  else do
-    let out ← IO.getStdout
-    out.write "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H".toUTF8
-    out.flush
-    let regRef ← IO.mkRef Replay.Registry.empty
-    let sessRef ← IO.mkRef ([] : List LiveSession)
-    let lastRef ← IO.mkRef ""
-    try
-      eventLoop env regRef sessRef lastRef init
-    finally
-      shutdownSessions env sessRef
-      out.write "\x1b[?25h\x1b[?1049l\x1b[0m".toUTF8
-      out.flush
+                    loop
+                  else if b0 == 127 || b0 == 8 then stRef.set (stepTui st .backspace); loop
+                  else if b0 ≥ 32 && b0 < 127 then stRef.set (stepTui st (.typeChar (Char.ofNat b0.toNat))); loop
+                  else loop
+              | .normal =>
+                  if st.overlay != .none then
+                    if b0 == 27 || b0 == 'q'.toNat.toUInt8 then
+                      flowRef.set .none; stRef.set (stepTui st .closeOverlay); loop
+                    else if b0 == 'c'.toNat.toUInt8 then
+                      match st.overlay with
+                      | .enroll (.waiting _ u) | .login (.waiting _ u) =>
+                          osc52Copy u; stRef.set (stepTui st (.setStatus "copied URL"))
+                      | _ => pure ()
+                      loop
+                    else loop
+                  else if b0 == 3 || b0 == 'q'.toNat.toUInt8 then pure 0
+                  else if b0 == 27 && bs.size ≥ 3 && bs.data.getD 1 0 == 91 then
+                    let k := bs.data.getD 2 0
+                    if k == 65 then stRef.set (stepTui st .prevComputer)
+                    else if k == 66 then stRef.set (stepTui st .nextComputer)
+                    loop
+                  else if b0 == 'j'.toNat.toUInt8 then stRef.set (stepTui st .nextComputer); loop
+                  else if b0 == 'k'.toNat.toUInt8 then stRef.set (stepTui st .prevComputer); loop
+                  else if b0 == 13 || b0 == 10 || b0 == ':'.toNat.toUInt8 then
+                    stRef.set (stepTui st .openCommand); loop
+                  else if b0 == 'r'.toNat.toUInt8 then
+                    let (st', s') ← refreshData env plat st
+                    stRef.set st'; sessRef.set s'; loop
+                  else if b0 == 'e'.toNat.toUInt8 then
+                    let base ← TuiClient.resolveServerUrl env.envUrl
+                    stRef.set (stepTui st .openEnroll)
+                    match ← TuiClient.startEnroll base env.nodeName plat with
+                    | .ok (code, url, seed) =>
+                        flowRef.set (.enroll base code url seed (now + 2000))
+                        stRef.set (stepTui (← stRef.get) (.setOverlayPhase (.enroll (.waiting code url))))
+                    | .error err =>
+                        stRef.set (stepTui (← stRef.get) (.setOverlayPhase (.enroll (.failed err))))
+                    loop
+                  else if b0 == 'l'.toNat.toUInt8 then
+                    let base ← TuiClient.resolveServerUrl env.envUrl
+                    stRef.set (stepTui st .openLogin)
+                    match ← TuiClient.startLogin base with
+                    | .ok (code, url) =>
+                        flowRef.set (.login base code url (now + 2000))
+                        stRef.set (stepTui (← stRef.get) (.setOverlayPhase (.login (.waiting code url))))
+                    | .error err =>
+                        stRef.set (stepTui (← stRef.get) (.setOverlayPhase (.login (.failed err))))
+                    loop
+                  else if b0 == 'x'.toNat.toUInt8 then
+                    if let some c := selectedComputer st then
+                      for r in ← liveRef.get do
+                        if r.deviceId == c.id && r.status == .running then
+                          let _ ← RealFFI.killGroup r.handle.pid 15
+                    loop
+                  else if b0 == 'c'.toNat.toUInt8 then
+                    liveRef.modify (·.filter fun r => r.status == .running)
+                    remRef.set []; loop
+                  else if b0 == '?'.toNat.toUInt8 then stRef.set (stepTui st .toggleHelp); loop
+                  else loop
+          | none => pure 0
+      | _ => loop
+    loop
+  finally
+    for r in ← liveRef.get do
+      if r.status == .running then let _ ← RealFFI.killGroup r.handle.pid 9
+    if isRaw then
+      IO.print "\x1b[?25h\x1b[?1049l"; (← IO.getStdout).flush
       let _ ← RealFFI.ttyRaw false
-    pure 0
 
 end Rc.TuiApp

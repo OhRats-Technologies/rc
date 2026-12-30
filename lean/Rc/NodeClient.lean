@@ -4,6 +4,7 @@ import Rc.Core
 import Rc.Json
 import Rc.QrEncode
 import Rc.HttpClient
+import Rc.Enrollment
 
 /-!
 # Rc.NodeClient: CLI login/logout, real Node enrollment, device listing, and OS service management
@@ -12,15 +13,9 @@ namespace Rc.NodeClient
 
 def defaultUrl : String := "https://rc.ohrats.party"
 
-def configDir : IO String := do
-  match ← IO.getEnv "RC_CONFIG_DIR" with
-  | some d => if !d.isEmpty then return d
-  | none => pure ()
-  let home := (← IO.getEnv "HOME").getD "."
-  pure (home ++ "/.config/rc")
+def configDir : IO String := Enrollment.configDir
 
-def ensureDir (d : String) : IO Unit := do
-  try IO.FS.createDirAll d catch _ => pure ()
+def ensureDir (d : String) : IO Unit := Enrollment.ensureDir d
 
 def curlJson (method url body : String) (cookie : Option String := none) : IO (Except String String) := do
   let hdrs := [("Content-Type", "application/json")] ++
@@ -45,8 +40,7 @@ def loadSession : IO (Option (String × String)) := do
     | none => pure none
   catch _ => pure none
 
-def stripTrailingSlash (s : String) : String :=
-  if s.endsWith "/" then (s.dropEnd 1).toString else s
+def stripTrailingSlash (s : String) : String := Enrollment.stripTrailingSlash s
 
 def runLogin (urlOpt : Option String) : IO UInt32 := do
   let envUrl := (← IO.getEnv "RC_URL").getD ""
@@ -158,12 +152,12 @@ def runEnroll (urlOpt nameOpt : Option String) (fallbackHost : String) : IO UInt
                         let wsId := (Json.getStr j "workspaceId").getD ""
                         if devId.isEmpty then do IO.eprintln "rc enroll: missing deviceId"; pure 1
                         else
-                          let dir ← configDir
-                          ensureDir dir
-                          let doc := Json.stringify (.obj [("url", .str base), ("deviceId", .str devId), ("workspaceId", .str wsId), ("name", .str name), ("key", .str (hexEncode seed))])
-                          IO.FS.writeFile (dir ++ "/enrollment.json") doc
-                          let _ ← IO.Process.output { cmd := "chmod", args := #["600", dir ++ "/enrollment.json"] }
-                          IO.println s!"Enrolled {name} ({devId}). Run `rc service install` (or `rc run`) to connect."
+                          let all ← Enrollment.upsert ⟨base, devId, wsId, name, hexEncode seed⟩
+                          IO.println s!"Enrolled {name} ({devId}) on {base} ({all.length} uplink(s))."
+                          if all.length > 1 then
+                            IO.println "Restart `rc service stop && rc service start` (or `rc run`) to connect the new uplink."
+                          else
+                            IO.println "Run `rc service install` (or `rc run`) to connect."
                           pure 0
                     | some "expired" => do IO.eprintln "rc enroll: expired"; pure 1
                     | _ => poll k
@@ -244,8 +238,8 @@ def runRemoteExec (device : String) (argv : List String) : IO (Option UInt32) :=
           | some j =>
               let out := (Json.getStr j "stdout").getD ""
               if !out.isEmpty then IO.print out
-              let code := (Json.getNat j "exitCode").getD 0
-              pure (some code.toUInt32)
+              let code := (Json.getInt j "exitCode").getD (-1)
+              pure (some (if code < 0 then 1 else code.toNat.toUInt32))
           | none => do IO.println raw; pure (some 0)
 
 end Rc.NodeClient

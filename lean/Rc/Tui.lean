@@ -4,281 +4,287 @@ import Rc.TuiTheme
 import Rc.TuiModal
 
 /-!
-# Rc.Tui: OpenCode-style borderless TUI with target computer, inline `/` menu & modals
+# Rc.Tui: Authentic 2-pane RC Control-Plane TUI Dashboard (`Rc.Grid`)
 
-- Home screen: zero top bar, centered half-block `RC` logo, composer with active
-  target computer row (`● <hostname> · local`), inline `/` slash-command menu
-  above the composer, and minimal two-tone footer.
-- Split view (when sessions exist): compact top bar + raised left rail + output pane.
-- Modals: `Computers` picker (`Tab`/`d`), `Commands` palette (`Ctrl-P`), `Pair` (real QR), `Help` (`?`).
+Left pane: live Computers across the account + paired Server Uplinks.
+Right pane: selected Computer inspector + live command output viewport.
 -/
 namespace Rc.Tui
 
 open Rc.Grid (Grid Style)
 open Rc.TuiTheme
+open Rc.TuiModal
 
-inductive ProcStatus where | running | exited (code : Int) | lost
+inductive RunStatus where
+  | running
+  | exited (code : Int)
+  | lost
+  | failed (err : String)
 deriving DecidableEq, Repr
 
-structure ProcRow where
+structure ComputerView where
+  id : String
+  name : String
+  platform : String
+  online : Bool
+  isLocal : Bool
+  uplink : String
+deriving DecidableEq, Repr
+
+structure UplinkView where
+  url : String
+  deviceId : String
+  name : String
+deriving DecidableEq, Repr
+
+structure CmdRun where
   execId : String
+  deviceId : String
   command : String
   pid : Nat
-  status : ProcStatus
+  status : RunStatus
   bytes : Nat
   outputLines : List String
 deriving DecidableEq, Repr
 
-inductive Overlay where
-  | none | pair (uri : String) | devices (query : String) (cursor : Nat)
-  | palette (query : String) (cursor : Nat) | help
+inductive AuthView where
+  | signedOut (serverUrl : String)
+  | signedIn (serverUrl userId : String)
 deriving DecidableEq, Repr
 
-inductive InputMode where | normal | compose (buf : String) (slashIdx : Nat)
+inductive Overlay where
+  | none
+  | enroll (phase : FlowPhase)
+  | login (phase : FlowPhase)
+  | help
+deriving DecidableEq, Repr
+
+inductive InputMode where
+  | normal
+  | command (buf : String)
 deriving DecidableEq, Repr
 
 structure TuiState where
   nodeName : String
-  publicMode : Bool
-  locked : Bool
-  devices : List TuiModal.DeviceView
-  targetId : String
-  procs : List ProcRow
+  auth : AuthView
+  uplinks : List UplinkView
+  computers : List ComputerView
   selected : Nat
+  runs : List CmdRun
   overlay : Overlay
   inputMode : InputMode
   statusMsg : String
 deriving DecidableEq, Repr
 
+def clampIndex (n i : Nat) : Nat :=
+  if n = 0 then 0 else min i (n - 1)
+
+theorem clampIndex_lt {n i : Nat} (h : 0 < n) : clampIndex n i < n := by
+  unfold clampIndex
+  have hne : n ≠ 0 := Nat.ne_of_gt h
+  simp only [hne, ↓reduceIte]
+  exact Nat.lt_of_le_of_lt (Nat.min_le_right i (n - 1)) (Nat.sub_lt h (by decide))
+
 inductive TuiAction where
-  | nextProc | prevProc | setProcs (ps : List ProcRow) | toggleHelp | togglePair (uri : String)
-  | openDevices | openPalette | closeOverlay | overlayDown | overlayUp
-  | overlayType (c : Char) | overlayBack | selectTarget (devId : String)
-  | openCompose (initial : String) | closeCompose | typeChar (c : Char) | backspace
-  | slashDown | slashUp | setStatus (msg : String)
+  | nextComputer | prevComputer
+  | setComputers (cs : List ComputerView)
+  | setAuth (a : AuthView)
+  | setUplinks (us : List UplinkView)
+  | setRuns (rs : List CmdRun)
+  | openEnroll | openLogin
+  | setOverlayPhase (ov : Overlay)
+  | toggleHelp | closeOverlay
+  | openCommand | closeCommand
+  | typeChar (c : Char) | backspace
+  | setStatus (msg : String)
 deriving DecidableEq, Repr
 
-def clampIndex (n len : Nat) : Nat :=
-  if len = 0 then 0 else min n (len - 1)
-
-def activeDevice (st : TuiState) : TuiModal.DeviceView :=
-  (st.devices.find? fun d => decide (d.id = st.targetId)).getD
-    ⟨"local", st.nodeName, "local", true, true⟩
-
-def dropLastChar (s : String) : String :=
-  let cs := s.toList; String.ofList (cs.take (cs.length - 1))
-
-def wrapStep (c n : Nat) (up : Bool) : Nat :=
-  if n = 0 then 0 else if up then (c + n - 1) % n else (c + 1) % n
-
 def stepTui (st : TuiState) : TuiAction → TuiState
-  | .nextProc =>
-      if st.procs.isEmpty then { st with selected := 0 }
-      else { st with selected := (st.selected + 1) % st.procs.length }
-  | .prevProc =>
-      if st.procs.isEmpty then { st with selected := 0 }
-      else { st with selected := (st.selected + st.procs.length - 1) % st.procs.length }
-  | .setProcs ps => { st with procs := ps, selected := clampIndex st.selected ps.length }
+  | .nextComputer => { st with selected := clampIndex st.computers.length (st.selected + 1) }
+  | .prevComputer => { st with selected := clampIndex st.computers.length (st.selected - 1) }
+  | .setComputers cs => { st with computers := cs, selected := clampIndex cs.length st.selected }
+  | .setAuth a => { st with auth := a }
+  | .setUplinks us => { st with uplinks := us }
+  | .setRuns rs => { st with runs := rs }
+  | .openEnroll => { st with overlay := .enroll .starting, inputMode := .normal }
+  | .openLogin => { st with overlay := .login .starting, inputMode := .normal }
+  | .setOverlayPhase ov => { st with overlay := ov }
   | .toggleHelp => { st with overlay := match st.overlay with | .help => .none | _ => .help }
-  | .togglePair uri => { st with overlay := match st.overlay with | .pair _ => .none | _ => .pair uri }
-  | .openDevices => { st with overlay := .devices "" 0, inputMode := .normal }
-  | .openPalette => { st with overlay := .palette "" 0, inputMode := .normal }
   | .closeOverlay => { st with overlay := .none }
-  | .overlayDown => match st.overlay with
-      | .devices q c => { st with overlay := .devices q (wrapStep c (TuiModal.filterDevices st.devices q).length false) }
-      | .palette q c => { st with overlay := .palette q (wrapStep c (TuiModal.filterSlash q).length false) }
-      | _ => st
-  | .overlayUp => match st.overlay with
-      | .devices q c => { st with overlay := .devices q (wrapStep c (TuiModal.filterDevices st.devices q).length true) }
-      | .palette q c => { st with overlay := .palette q (wrapStep c (TuiModal.filterSlash q).length true) }
-      | _ => st
-  | .overlayType ch => match st.overlay with
-      | .devices q _ => { st with overlay := .devices (q.push ch) 0 }
-      | .palette q _ => { st with overlay := .palette (q.push ch) 0 }
-      | _ => st
-  | .overlayBack => match st.overlay with
-      | .devices q _ => { st with overlay := .devices (dropLastChar q) 0 }
-      | .palette q _ => { st with overlay := .palette (dropLastChar q) 0 }
-      | _ => st
-  | .selectTarget devId => { st with targetId := devId, overlay := .none }
-  | .openCompose initial => { st with overlay := .none, inputMode := .compose initial 0 }
-  | .closeCompose => { st with inputMode := .normal }
-  | .typeChar c => match st.inputMode with
-      | .compose buf _ => { st with inputMode := .compose (buf.push c) 0 }
+  | .openCommand => { st with overlay := .none, inputMode := .command "" }
+  | .closeCommand => { st with inputMode := .normal }
+  | .typeChar c =>
+      match st.inputMode with
+      | .command buf => { st with inputMode := .command (buf.push c) }
       | .normal => st
-  | .backspace => match st.inputMode with
-      | .compose buf _ => { st with inputMode := .compose (dropLastChar buf) 0 }
-      | .normal => st
-  | .slashDown => match st.inputMode with
-      | .compose buf idx => { st with inputMode := .compose buf (wrapStep idx (TuiModal.filterSlash buf).length false) }
-      | .normal => st
-  | .slashUp => match st.inputMode with
-      | .compose buf idx => { st with inputMode := .compose buf (wrapStep idx (TuiModal.filterSlash buf).length true) }
+  | .backspace =>
+      match st.inputMode with
+      | .command buf => { st with inputMode := .command (buf.dropEnd 1).toString }
       | .normal => st
   | .setStatus msg => { st with statusMsg := msg }
 
-theorem clampIndex_lt {n len : Nat} (h : 0 < len) : clampIndex n len < len := by
-  simp only [clampIndex]
-  have hne : len ≠ 0 := by omega
-  simp [hne]
-  omega
-
 theorem stepTui_selected_lt (st : TuiState) (a : TuiAction)
-    (hinv : st.procs = [] ∨ st.selected < st.procs.length) :
-    (stepTui st a).procs = [] ∨ (stepTui st a).selected < (stepTui st a).procs.length := by
-  cases a with
-  | nextProc =>
-    simp only [stepTui]
-    cases hp : st.procs with
-    | nil => left; rfl
-    | cons _ _ => right; simp [List.isEmpty]; exact Nat.mod_lt _ (Nat.zero_lt_succ _)
-  | prevProc =>
-    simp only [stepTui]
-    cases hp : st.procs with
-    | nil => left; rfl
-    | cons _ _ => right; simp [List.isEmpty]; exact Nat.mod_lt _ (Nat.zero_lt_succ _)
-  | setProcs ps =>
-    cases ps with
+    (hinv : st.computers = [] ∨ st.selected < st.computers.length) :
+    (stepTui st a).computers = [] ∨ (stepTui st a).selected < (stepTui st a).computers.length := by
+  cases a <;> simp only [stepTui]
+  · cases hc : st.computers with
     | nil => left; rfl
     | cons _ _ => right; exact clampIndex_lt (Nat.zero_lt_succ _)
-  | toggleHelp | togglePair _ | openDevices | openPalette | closeOverlay
-  | selectTarget _ | openCompose _ | closeCompose | setStatus _ => exact hinv
-  | overlayDown | overlayUp | overlayType _ | overlayBack =>
-    simp only [stepTui]; cases st.overlay <;> exact hinv
-  | typeChar _ | backspace | slashDown | slashUp =>
-    simp only [stepTui]; cases st.inputMode <;> exact hinv
+  · cases hc : st.computers with
+    | nil => left; rfl
+    | cons _ _ => right; exact clampIndex_lt (Nat.zero_lt_succ _)
+  · rename_i cs
+    cases cs with
+    | nil => left; rfl
+    | cons _ _ => right; exact clampIndex_lt (Nat.zero_lt_succ _)
+  all_goals
+    cases st.inputMode <;> exact hinv
 
-def activeCount (ps : List ProcRow) : Nat :=
-  (ps.filter fun p => decide (p.status = .running)).length
+def selectedComputer (st : TuiState) : Option ComputerView :=
+  let idx := clampIndex st.computers.length st.selected
+  (st.computers.drop idx).head?
 
-/-- OpenCode-style composer: `❯` prompt + target computer metadata row + `╹▀` bevel. -/
-def drawComposer (g : Grid) (x y w : Nat) (st : TuiState) : Grid :=
-  let dev := activeDevice st
-  let (barCol, promptTxt, txtCol) := match st.inputMode with
-    | .normal => (cFaint, "Type / for commands, or n to run…", cFaint)
-    | .compose buf _ =>
-        let maxVis := max 1 (w - min w 6)
-        let vis := if buf.length + 1 ≤ maxVis then buf ++ "█"
-                   else String.ofList (buf.toList.drop (buf.length + 1 - maxVis)) ++ "█"
-        (cAccent, vis, cInk)
-  let g := match st.inputMode with
-    | .compose buf idx => TuiModal.drawSlashMenu g x y w buf idx
-    | .normal => g
-  let g := g.fillRect x y w 3 { bg := bgPanel }
-  let g := g.vLine x y 3 '┃' { fg := barCol, bg := bgPanel }
-  let g := g.putText (x + 2) (y + 1) 2 "❯" { fg := if barCol = cAccent then cAccent else cFaint, bg := bgPanel, bold := true }
-  let g := g.putEllipsis (x + 4) (y + 1) (w - min w 5) promptTxt { fg := txtCol, bg := bgPanel }
-  -- Target computer metadata row inside composer
-  let dotCol := if dev.online then cMint else cRose
-  let whereTxt := if dev.isLocal then "this machine" else dev.os
-  let maxName := max 8 (min 28 (w - min w (whereTxt.length + 24)))
-  let dispName := if dev.name.length ≤ maxName then dev.name
-    else String.ofList (dev.name.toList.take (maxName - 1)) ++ "…"
-  let metaLeft : List (String × Style) :=
-    [ ("● ", { fg := dotCol, bg := bgPanel })
-    , (dispName, { fg := cAccent, bg := bgPanel, bold := true })
-    , (" · " ++ whereTxt, { fg := cMuted, bg := bgPanel }) ]
-  let hint := "tab computers"
-  let g := g.putSpans (x + 2) (y + 2) (w - min w (hint.length + 4)) metaLeft
-  let g := g.putText (x + w - hint.length - 2) (y + 2) hint.length hint { fg := cFaint, bg := bgPanel }
-  let g := g.set x (y + 3) '╹' { fg := barCol, bg := bgBase }
-  g.hLine (x + 1) (y + 3) (w - min w 1) '▀' { fg := bgPanel, bg := bgBase }
+def displayHost (url : String) : String :=
+  let s := if url.startsWith "https://" then (url.drop 8).toString
+           else if url.startsWith "http://" then (url.drop 7).toString
+           else url
+  (s.splitOn "/").headD s
 
-def drawFooter (g : Grid) (st : TuiState) : Grid :=
+def shortPlat (p : String) : String :=
+  if p.startsWith "macOS" then "macOS"
+  else if p.startsWith "Linux" then "linux"
+  else if p.startsWith "Windows" then "win"
+  else String.ofList (p.toList.take 6)
+
+def drawHeader (g : Grid) (st : TuiState) : Grid :=
+  let w := g.cols
+  let g := g.fillRect 0 0 w 1 ⟨cInk, bgRaised, false, false⟩
+  let g := g.putText 1 0 4 " RC " ⟨bgBase, cAccent, true, false⟩
+  let onCnt := (st.computers.filter (·.online)).length
+  let tot := st.computers.length
+  let runCnt := (st.runs.filter fun r => r.status == .running).length
+  let rightTxt := s!"{onCnt}/{tot} online" ++ (if runCnt > 0 then s!" · {runCnt} active" else "")
+  let authMax := if w > rightTxt.length + 8 then w - rightTxt.length - 8 else 8
+  let (authTxt, authCol) := match st.auth with
+    | .signedIn srv uid => (s!"{displayHost srv} · {uid}", cSub)
+    | .signedOut srv => (s!"{displayHost srv} · not signed in (press l)", cAmber)
+  let g := g.putEllipsis 6 0 authMax authTxt ⟨authCol, bgRaised, false, false⟩
+  let rCol := if onCnt > 0 then cMint else cMuted
+  g.putText (w - rightTxt.length - 1) 0 rightTxt.length rightTxt ⟨rCol, bgRaised, false, false⟩
+
+def drawComputersPane (g : Grid) (st : TuiState) (leftW bodyH : Nat) : Grid :=
+  let g := g.fillRect 0 1 leftW bodyH ⟨cInk, bgPanel, false, false⟩
+  let g := g.putText 2 1 12 "COMPUTERS" ⟨cMuted, bgPanel, true, false⟩
+  let cnt := toString st.computers.length
+  let g := g.putText (leftW - cnt.length - 2) 1 cnt.length cnt ⟨cFaint, bgPanel, false, false⟩
+  let uplinkRows := if bodyH ≥ 12 then min 4 (max 2 (st.uplinks.length + 1)) else 0
+  let listH := if bodyH > uplinkRows + 2 then bodyH - uplinkRows - 2 else 1
+  let sel := clampIndex st.computers.length st.selected
+  let start := if sel ≥ listH then sel - listH + 1 else 0
+  let visible := (st.computers.drop start).take listH
+  let g := (visible.zip (List.range visible.length)).foldl (fun acc (c, i) =>
+    let y := 2 + i
+    let isSel := start + i == sel
+    let rowBg := if isSel then bgRaised else bgPanel
+    let a1 := acc.fillRect 0 y leftW 1 ⟨cInk, rowBg, false, false⟩
+    let a2 := if isSel then a1.set 0 y '▎' ⟨cAccent, rowBg, true, false⟩ else a1
+    let a3 := a2.set 2 y (if c.online then '●' else '○') ⟨if c.online then cMint else cFaint, rowBg, false, false⟩
+    let badge := if c.isLocal then "local" else shortPlat c.platform
+    let nameW := if leftW > badge.length + 6 then leftW - badge.length - 6 else 8
+    let a4 := a3.putEllipsis 4 y nameW c.name ⟨if isSel then cInk else cSub, rowBg, isSel, false⟩
+    a4.putText (leftW - badge.length - 1) y badge.length badge ⟨if c.isLocal then cAmber else cMuted, rowBg, false, false⟩) g
+  if uplinkRows == 0 then g
+  else
+    let uy := 1 + bodyH - uplinkRows
+    let g := g.putText 2 uy (leftW - 4) "SERVER UPLINKS" ⟨cMuted, bgPanel, true, false⟩
+    if st.uplinks.isEmpty then
+      g.putEllipsis 2 (uy + 1) (leftW - 4) "○ none · press e" ⟨cFaint, bgPanel, false, false⟩
+    else
+      let us := st.uplinks.take (uplinkRows - 1)
+      (us.zip (List.range us.length)).foldl (fun acc (u, i) =>
+        acc.putEllipsis 2 (uy + 1 + i) (leftW - 4) ("● " ++ displayHost u.url) ⟨cMint, bgPanel, false, false⟩) g
+
+def drawInspectorPane (g : Grid) (st : TuiState) (rx rw bodyH : Nat) : Grid :=
+  let g := g.fillRect rx 1 rw 2 ⟨cInk, bgPanel, false, false⟩
+  let g := g.hLine rx 3 rw '─' ⟨cFaint, bgBase, false, false⟩
+  match selectedComputer st with
+  | none => g.putEllipsis (rx + 2) 5 (rw - 4) "No computers. Press l to sign in or e to enroll." ⟨cMuted, bgBase, false, false⟩
+  | some c =>
+      let stTxt := if c.online then "● online" else "○ offline"
+      let idW := min c.id.length (rw / 3)
+      let nameW := if rw > idW + stTxt.length + 8 then rw - idW - stTxt.length - 8 else 6
+      let g := g.putEllipsis (rx + 2) 1 nameW c.name ⟨cInk, bgPanel, true, false⟩
+      let stX := rx + 2 + min c.name.length nameW + 2
+      let g := g.putText stX 1 stTxt.length stTxt ⟨if c.online then cMint else cFaint, bgPanel, false, false⟩
+      let g := g.putEllipsis (rx + rw - idW - 2) 1 idW c.id ⟨cMuted, bgPanel, false, false⟩
+      let g := g.putEllipsis (rx + 2) 2 (rw - 4) s!"{c.platform} · {c.uplink}" ⟨cMuted, bgPanel, false, false⟩
+      let runs := st.runs.filter fun r => r.deviceId == c.id
+      if runs.isEmpty then
+        let msg := if c.online then s!"Ready on {c.name}. Press Enter or : to run a command."
+                   else s!"{c.name} is offline. Press r to refresh."
+        g.putEllipsis (rx + 2) 5 (rw - 4) msg ⟨cMuted, bgBase, false, false⟩
+      else
+        let outH := if bodyH > 4 then bodyH - 3 else 1
+        let lines : List (String × Style) := runs.foldl (fun acc r =>
+          let (tag, col) := match r.status with
+            | .running => (s!"● running · {r.bytes} B", cMint)
+            | .exited 0 => (s!"exit 0 · {r.bytes} B", cMuted)
+            | .exited code => (s!"exit {code}", cRose)
+            | .lost => ("lost", cRose)
+            | .failed e => (s!"err: {e}", cRose)
+          let hdr := s!"> {r.command}   [{tag}]"
+          let out := r.outputLines.map fun l => ("  " ++ l, ⟨cInk, bgBase, false, false⟩)
+          acc ++ [(hdr, ⟨col, bgRaised, true, false⟩)] ++ out) []
+        let shown := if lines.length > outH then lines.drop (lines.length - outH) else lines
+        (shown.zip (List.range shown.length)).foldl (fun acc ((txt, sty), i) =>
+          let y := 4 + i
+          let a1 := if sty.bg == bgRaised then acc.fillRect rx y rw 1 sty else acc
+          a1.putEllipsis (rx + 2) y (rw - 4) txt sty) g
+
+def drawBottomBar (g : Grid) (st : TuiState) : Grid :=
   let w := g.cols
   let y := g.rows - 1
-  let g := g.fillRect 0 y w 1 { bg := bgBase }
-  let spans : List (String × Style) := match st.inputMode with
-    | .normal =>
-        [ (" /", { fg := cSub, bg := bgBase }), (" commands  ", { fg := cMuted, bg := bgBase })
-        , ("tab", { fg := cSub, bg := bgBase }), (" computers  ", { fg := cMuted, bg := bgBase })
-        , ("ctrl+p", { fg := cSub, bg := bgBase }), (" palette  ", { fg := cMuted, bg := bgBase })
-        , ("p", { fg := cSub, bg := bgBase }), (" pair  ", { fg := cMuted, bg := bgBase })
-        , ("q", { fg := cSub, bg := bgBase }), (" quit", { fg := cMuted, bg := bgBase }) ]
-    | .compose buf _ =>
-        if buf.startsWith "/" then
-          [ (" ↑↓", { fg := cSub, bg := bgBase }), (" select  ", { fg := cMuted, bg := bgBase })
-          , ("enter", { fg := cSub, bg := bgBase }), (" run  ", { fg := cMuted, bg := bgBase })
-          , ("esc", { fg := cSub, bg := bgBase }), (" cancel", { fg := cMuted, bg := bgBase }) ]
-        else
-          [ (" enter", { fg := cSub, bg := bgBase }), (" run  ", { fg := cMuted, bg := bgBase })
-          , ("esc", { fg := cSub, bg := bgBase }), (" cancel", { fg := cMuted, bg := bgBase }) ]
-  let rightTxt := if st.statusMsg.isEmpty then st.nodeName else st.statusMsg
-  let rightCol := if st.statusMsg.isEmpty then cFaint else cMint
-  let rw := min (w / 2) (rightTxt.length + 1)
-  let g := g.putSpans 0 y (w - min w (rw + 2)) spans
-  g.putEllipsis (w - rw) y rw rightTxt { fg := rightCol, bg := bgBase }
-
-def renderHome (g : Grid) (st : TuiState) : Grid :=
-  let w := g.cols
-  let h := g.rows
-  let boxW := min 74 (w - min w 6)
-  let bx := (w - boxW) / 2
-  let logoY := max 2 ((h - 9) / 2)
-  let g := (rcLogo.zip (List.range rcLogo.length)).foldl (fun (acc : Grid) (item : String × Nat) =>
-    let lx := (w - min w item.1.length) / 2
-    acc.putText lx (logoY + item.2) w item.1 { fg := cInk, bg := bgBase, bold := true }) g
-  drawComposer g bx (logoY + 5) boxW st
-
-def renderSplit (g : Grid) (st : TuiState) : Grid :=
-  let w := g.cols
-  let h := g.rows
-  -- Compact top bar only in split view
-  let g := g.fillRect 0 0 w 1 { bg := bgRaised }
-  let g := g.putSpans 0 0 (w - 22)
-    [ (" ◆ RC", { fg := cAccent, bg := bgRaised, bold := true })
-    , ("  " ++ (activeDevice st).name, { fg := cInk, bg := bgRaised }) ]
-  let stats := s!"{activeCount st.procs} active · {st.procs.length} sessions "
-  let g := g.putText (w - min w stats.length) 0 stats.length stats { fg := cMuted, bg := bgRaised }
-  let railW := max 24 (min 32 (w * 26 / 100))
-  let g := g.fillRect 0 1 railW (h - 2) { bg := bgPanel }
-  let g := g.putText 2 2 (railW - 4) "SESSIONS" { fg := cMuted, bg := bgPanel, bold := true }
-  let g := (List.range (min st.procs.length (h - 6))).foldl (fun (acc : Grid) (i : Nat) =>
-    match st.procs[i]? with
-    | none => acc
-    | some p =>
-      let y := 4 + i
-      let sel := i = st.selected
-      let rbg := if sel then bgRaised else bgPanel
-      let acc := acc.fillRect 0 y railW 1 { bg := rbg }
-      let acc := if sel then acc.set 0 y '▎' { fg := cAccent, bg := rbg } else acc
-      let (dot, dotCol, tag) := match p.status with
-        | .running => ('●', cMint, "run") | .exited 0 => ('○', cFaint, "0")
-        | .exited c => ('✕', cRose, toString c) | .lost => ('!', cAmber, "lost")
-      let acc := acc.set 2 y dot { fg := dotCol, bg := rbg }
-      let acc := acc.putEllipsis 4 y (railW - min railW (6 + tag.length)) p.command
-        { fg := if sel then cInk else cSub, bg := rbg, bold := sel }
-      acc.putText (railW - tag.length - 1) y tag.length tag { fg := cFaint, bg := rbg }) g
-  let mx := railW + 2
-  let mw := w - min w (railW + 4)
-  let compY := h - 5
-  let g := match st.procs[st.selected]? with
-    | none => g
-    | some p =>
-      let g := g.fillRect railW 1 (w - railW) 1 { bg := bgPanel }
-      let g := g.putEllipsis mx 1 (mw - 12) s!"{p.command}  ·  pid {p.pid}  ·  {p.bytes} B" { fg := cInk, bg := bgPanel, bold := true }
-      let avail := compY - 3
-      if p.outputLines.isEmpty then g.putText mx 3 mw "Waiting for output…" { fg := cFaint, bg := bgBase }
-      else
-        let tail := p.outputLines.drop (p.outputLines.length - min p.outputLines.length avail)
-        (tail.zip (List.range tail.length)).foldl (fun (acc : Grid) (item : String × Nat) =>
-          acc.putEllipsis mx (3 + item.2) mw item.1 { fg := cInk, bg := bgBase }) g
-  drawComposer g mx compY mw st
+  let g := g.fillRect 0 y w 1 ⟨cInk, bgRaised, false, false⟩
+  match st.inputMode with
+  | .command buf =>
+      let target := (selectedComputer st).map (·.name) |>.getD "local"
+      let pfx := s!" [{String.ofList (target.toList.take 18)}] > "
+      let g := g.putText 0 y pfx.length pfx ⟨cAccent, bgRaised, true, false⟩
+      let hint := "enter run · esc cancel"
+      let g := g.putEllipsis pfx.length y (w - pfx.length - hint.length - 2) (buf ++ "█") ⟨cInk, bgRaised, false, false⟩
+      g.putText (w - hint.length - 1) y hint.length hint ⟨cMuted, bgRaised, false, false⟩
+  | .normal =>
+      let mw := if st.statusMsg.isEmpty then 0 else min st.statusMsg.length (w / 3)
+      let hintsMax := if mw == 0 then w - 2 else if w > mw + 3 then w - mw - 3 else 4
+      let hints := if hintsMax ≥ 72 then " [↵] run  [r] refresh  [e] enroll  [l] login  [x] stop  [?] help  [q] quit"
+                   else " [↵] run [r] ref [e] enr [l] login [?] help [q] quit"
+      let g := g.putEllipsis 0 y hintsMax hints ⟨cSub, bgRaised, false, false⟩
+      if mw == 0 then g
+      else g.putEllipsis (w - mw - 1) y mw st.statusMsg ⟨cMuted, bgRaised, false, false⟩
 
 def renderGrid (st : TuiState) (cols rows : Nat) : Grid :=
-  let w := max 52 cols
-  let h := max 14 rows
-  let g := Grid.mkFilled w h { bg := bgBase }
-  let g := if st.procs.isEmpty then renderHome g st else renderSplit g st
-  let g := drawFooter g st
+  if cols < 60 || rows < 16 then
+    let w := max 1 cols; let h := max 1 rows
+    let g := Grid.mkFilled w h ⟨cInk, bgBase, false, false⟩
+    g.putEllipsis 1 (h / 2) (if w > 2 then w - 2 else w) "Resize terminal to >= 60x16" ⟨cAmber, bgBase, true, false⟩
+  else
+  let w := cols
+  let h := rows
+  let g := Grid.mkFilled w h ⟨cInk, bgBase, false, false⟩
+  let g := drawHeader g st
+  let leftW := max 26 (min 36 (w * 30 / 100))
+  let bodyH := h - 2
+  let g := drawComputersPane g st leftW bodyH
+  let g := g.vLine leftW 1 bodyH '│' ⟨cFaint, bgBase, false, false⟩
+  let g := drawInspectorPane g st (leftW + 1) (w - leftW - 1) bodyH
+  let g := drawBottomBar g st
   match st.overlay with
   | .none => g
-  | .help => TuiModal.renderHelpModal g
-  | .pair uri => TuiModal.renderPairModal g uri
-  | .devices q c => TuiModal.renderDevicesModal g st.devices st.targetId q c
-  | .palette q c => TuiModal.renderPaletteModal g q c
+  | .enroll ph => renderAuthModal g "Enroll this computer" "Scan or open in your browser to enroll:" ph
+  | .login ph => renderAuthModal g "Sign in to RC" "Scan or open in your browser to sign in:" ph
+  | .help => renderHelpModal g
 
 def renderAnsi (st : TuiState) (cols rows : Nat) : String :=
-  (renderGrid st cols rows).toAnsi
+  "\x1b[?2026h\x1b[H" ++ (renderGrid st cols rows).toAnsi ++ "\x1b[?2026l"
 
 end Rc.Tui

@@ -52,9 +52,7 @@ def script : String :=
   "if($('addWsBtn'))$('addWsBtn').onclick=()=>{const i=document.createElement('input');i.className='inline-ws';i.placeholder='Workspace name';$('wsTree').prepend(i);i.focus();" ++
   "i.onkeydown=async e=>{if(e.key==='Escape')i.remove();if(e.key==='Enter'){const v=i.value.trim();if(v){const r=await fetch('/api/v1/workspaces',{method:'POST',body:JSON.stringify({name:v})});if(r.ok)location.reload();}else i.remove();}};i.onblur=()=>i.remove();};" ++
   "if($('enrollOpenBtn'))$('enrollOpenBtn').onclick=()=>$('enrollDlg').showModal();" ++
-  "if($('enrollForm'))$('enrollForm').onsubmit=async e=>{e.preventDefault();const pub=u8hex(crypto.getRandomValues(new Uint8Array(32)));" ++
-  "const r=await fetch('/api/v1/devices',{method:'POST',body:JSON.stringify({workspaceId:$('enrWs').value,name:$('enrName').value.trim(),platform:$('enrPlat').value,pubkey:pub})});" ++
-  "if(r.ok){const j=await r.json();location.href='/devices/'+encodeURIComponent(j.id);}else{$('enrErr').textContent=errTxt((await r.json().catch(()=>({}))).error);}};" ++
+  "if($('copyEnrollBtn'))$('copyEnrollBtn').onclick=async()=>{const b=$('copyEnrollBtn');try{await navigator.clipboard.writeText($('enrCmd').textContent);b.textContent='Copied';}catch(_){b.textContent='Select text';}setTimeout(()=>b.textContent='Copy commands',1500);};" ++
   "if($('delDevBtn'))$('delDevBtn').onclick=()=>ask('Delete device','Remove this device permanently?',async()=>{const r=await fetch('/api/v1/devices/'+encodeURIComponent($('delDevBtn').dataset.dev),{method:'DELETE'});if(r.ok)location.href='/devices';});" ++
   "if($('addMemForm'))$('addMemForm').onsubmit=async e=>{e.preventDefault();const ws=$('addMemForm').dataset.ws;const r=await fetch('/api/v1/workspaces/'+encodeURIComponent(ws)+'/members',{method:'POST',body:JSON.stringify({userId:$('memUid').value.trim(),role:$('memRole').value})});if(r.ok)location.reload();else $('memErr').textContent=errTxt((await r.json().catch(()=>({}))).error);};" ++
   "document.querySelectorAll('[data-rmm]').forEach(b=>b.onclick=async()=>{const r=await fetch('/api/v1/workspaces/'+encodeURIComponent(b.dataset.ws)+'/members',{method:'DELETE',body:JSON.stringify({userId:b.dataset.rmm})});if(r.ok)location.reload();else $('memErr').textContent=errTxt((await r.json().catch(()=>({}))).error);});" ++
@@ -80,8 +78,8 @@ def script : String :=
   "out.onkeydown=e=>{if(ws.readyState!==1)return;const d=mapKey(e);if(d){e.preventDefault();ws.send(JSON.stringify({type:'input',data:d}));}};};" ++
   -- Live SSE presence reload (guarded against active terminal / revealed key) + hash approval flows
   "if($('signOutBtn')){try{const es=new EventSource('/api/v1/events');const rel=()=>{if(!activeWs&&(!$('newKeyBox')||$('newKeyBox').hidden))location.reload();};es.addEventListener('device.online',rel);es.addEventListener('device.offline',rel);}catch(_){}" ++
-  "let h=location.hash||'';if(!h){try{h=sessionStorage.getItem('rc_pending_hash')||'';}catch(_){}}" ++
+  "const runHash=()=>{let h=location.hash||'';if(!h){try{h=sessionStorage.getItem('rc_pending_hash')||'';}catch(_){}}" ++
   "if(h.startsWith('#approve=')){try{sessionStorage.removeItem('rc_pending_hash');}catch(_){}fetch('/api/v1/auth/qr/approve',{method:'POST',body:JSON.stringify({code:h.slice(9)})}).then(r=>{if(r.ok){history.replaceState(null,'','/devices');location.reload();}});}" ++
-  "if(h.startsWith('#enroll=')){try{sessionStorage.removeItem('rc_pending_hash');}catch(_){}const ws=$('enrWs')?.value;if(ws&&confirm('Approve device enrollment into your workspace?')){fetch('/api/v1/enroll/approve',{method:'POST',body:JSON.stringify({code:h.slice(8),workspaceId:ws})}).then(r=>r.json()).then(j=>{if(j.deviceId)location.href='/devices/'+encodeURIComponent(j.deviceId);});}else history.replaceState(null,'',location.pathname);}}"
+  "if(h.startsWith('#enroll=')){try{sessionStorage.removeItem('rc_pending_hash');}catch(_){}const ws=$('enrWs')?.value;if(ws&&confirm('Approve device enrollment into your workspace?')){fetch('/api/v1/enroll/approve',{method:'POST',body:JSON.stringify({code:h.slice(8),workspaceId:ws})}).then(r=>r.json()).then(j=>{if(j.deviceId)location.href='/devices/'+encodeURIComponent(j.deviceId);});}else history.replaceState(null,'',location.pathname);}};runHash();window.addEventListener('hashchange',runHash);}"
 
 end Rc.ServerWebJs

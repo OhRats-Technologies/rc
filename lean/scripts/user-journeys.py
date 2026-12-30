@@ -273,16 +273,17 @@ try:
     st, _, html = req("GET", "/")
     assert st == 200 and b"Sign in to RC" in html and b"<main class=\"site-shell\">" not in html
     st, _, dev_html = req("GET", "/devices", headers={"Cookie": cookie})
-    assert st == 200 and b"<main class=\"site-shell\">" in dev_html and b"Enroll device" in dev_html
+    assert st == 200 and b"<main class=\"site-shell\">" in dev_html and b"Enroll device" in dev_html and b"id=\"enrollForm\"" not in dev_html and b"id=\"copyEnrollBtn\"" in dev_html
     st, _, tui = req("GET", "/api/v1/tui")
-    assert st == 200 and b"this machine" in tui and b"tab computers" in tui and b".rc-state" not in tui
+    assert st == 200 and b"COMPUTERS" in tui and b"SERVER UPLINKS" in tui and b".rc-state" not in tui
     assert req("DELETE", "/api/v1/me", headers={"Cookie": cookie})[0] == 200
     st, _, body = req("GET", "/api/v1/status")
     assert json.loads(body)["setupRequired"] is True
     assert subprocess.run([BIN, "version"], stdout=subprocess.PIPE, check=True).stdout.startswith(b"rc-lean")
     tui_cli = subprocess.run([BIN, "tui"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True).stdout
-    assert b"this machine" in tui_cli and b"ctrl+p" in tui_cli and b".rc-state" not in tui_cli
+    assert b"COMPUTERS" in tui_cli and b"SERVER UPLINKS" in tui_cli and b"127.0.0.1:8080" not in tui_cli and b".rc-state" not in tui_cli
     assert b"#pair=" in subprocess.run([BIN, "pair", "--url", "https://rc.ohrats.party"], stdout=subprocess.PIPE, check=True).stdout
+    assert b"https://rc.ohrats.party#pair=" in subprocess.run([BIN, "pair"], stdout=subprocess.PIPE, check=True).stdout
     print("Journey 6 (Browser UI + TUI + Pair + Account Deletion Cascade): OK")
     print("\nALL 6 END-TO-END USER JOURNEYS PASSED.")
 finally:

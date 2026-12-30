@@ -137,7 +137,7 @@ def mcpToolAllowed (held : Cap) (tool : String) : Bool :=
   | none => false
 
 def initResponseJson : String :=
-  "{\"jsonrpc\":\"2.0\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"rc\",\"version\":\"0.23.2\"}}}"
+  "{\"jsonrpc\":\"2.0\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"rc\",\"version\":\"0.24.0\"}}}"
 
 def toolsListJson : String :=
   "{\"jsonrpc\":\"2.0\",\"result\":{\"tools\":[" ++

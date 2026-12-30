@@ -152,6 +152,9 @@ def getNat (v : Value) (k : String) : Option Nat :=
   | some (.num n) => if 0 ≤ n then some n.toNat else none
   | _ => none
 
+def getInt (v : Value) (k : String) : Option Int :=
+  match lookup v k with | some (.num n) => some n | _ => none
+
 def getBool (v : Value) (k : String) : Option Bool :=
   match lookup v k with | some (.bool b) => some b | _ => none
 

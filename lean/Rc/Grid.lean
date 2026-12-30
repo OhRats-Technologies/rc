@@ -72,7 +72,7 @@ def darkenRgb : Option RGB → Option RGB
   | none => none
   | some (r, g, b) => some (r / 2, g / 2, b / 2)
 
-/-- Dim the entire canvas for modal backdrop contrast (OpenCode-style overlay). -/
+/-- Dim the entire canvas for modal backdrop contrast. -/
 def Grid.dimAll (g : Grid) : Grid :=
   { g with cells := g.cells.map fun c =>
       ⟨c.ch, { fg := darkenRgb c.st.fg, bg := darkenRgb c.st.bg, bold := false, dim := true }⟩ }

@@ -168,6 +168,6 @@ def renderHtmlPage (authPol : Auth.AuthPolicy) (auth : Auth.AuthState) (dom : Do
           | .pageMcp => .mcp u ws ds origin
           | .pageAccount => .account u ws ds
           | _ => .devices u ws ds
-  Http.mkResponse 200 [("Content-Type", "text/html; charset=utf-8")] (WebPages.renderDocument ps)
+  Http.mkResponse 200 [("Content-Type", "text/html; charset=utf-8")] (WebPages.renderDocument ps origin)
 
 end Rc.ServerFlows

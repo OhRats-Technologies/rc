@@ -8,6 +8,7 @@ import Rc.Qr
 import Rc.Tui
 import Rc.TuiApp
 import Rc.Upgrade
+import Rc.Enrollment
 import Rc.NodeClient
 import Rc.NodeAgent
 
@@ -19,7 +20,7 @@ environment variables) and are passed explicitly into the parametric formal core
 -/
 namespace RcMain
 
-def versionText : String := "rc-lean 0.23.2 (lean/native-runtime)"
+def versionText : String := "rc-lean 0.24.0 (lean/native-runtime)"
 
 def helpText : String :=
   "rc - remote device control plane\n\n" ++
@@ -73,7 +74,7 @@ def runDoctor (stateDir : String) : IO UInt32 := do
 def runPair (urlOpt : Option String) : IO UInt32 := do
   let baseUrl ← match urlOpt with
     | some u => pure u
-    | none => envStr "RC_URL" "http://127.0.0.1:8080"
+    | none => envStr "RC_URL" Rc.NodeClient.defaultUrl
   let edPub ← Rc.FFI.freshBytes 32
   let xPub ← Rc.FFI.freshBytes 32
   let nonce ← Rc.FFI.freshBytes 16
@@ -95,7 +96,7 @@ def resolveHostName : IO String := do
 def runTui (stateDir : String) : IO UInt32 := do
   ensureDir stateDir
   let nodeName ← resolveHostName
-  let pairUrl ← envStr "RC_URL" "http://127.0.0.1:8080"
+  let envUrl ← envStr "RC_URL" ""
   let reattachMs ← envNat "RC_REATTACH_GRACE_MS" 60000
   let termMs ← envNat "RC_TERM_GRACE_MS" 350
   let maxRunMs ← envNat "RC_MAX_RUNTIME_MS" 1800000
@@ -103,7 +104,7 @@ def runTui (stateDir : String) : IO UInt32 := do
   let readChunk ← envNat "RC_READ_CHUNK" 65536
   let pol : Rc.Lease.LeasePolicy := ⟨⟨reattachMs⟩, ⟨termMs⟩, some ⟨maxRunMs⟩⟩
   let lim := max 1 journalLim
-  Rc.TuiApp.run ⟨stateDir, nodeName, pairUrl, pol, lim, Nat.le_max_left 1 journalLim, readChunk⟩
+  Rc.TuiApp.run ⟨stateDir, nodeName, envUrl, pol, lim, Nat.le_max_left 1 journalLim, readChunk⟩
 
 def dispatch : Rc.Cli.Command → IO UInt32
   | .version => do IO.println versionText; pure 0
@@ -150,9 +151,10 @@ def dispatch : Rc.Cli.Command → IO UInt32
         IO.eprintln s!"rc: run: could not acquire lock {stateDir}/run.lock"
         pure 1
       else do
-        match ← Rc.NodeAgent.loadEnrollment with
-        | some enr => Rc.NodeAgent.runLoop enr
-        | none =>
+        let enrs ← Rc.Enrollment.loadAll
+        if !enrs.isEmpty then
+          Rc.NodeAgent.runAll enrs
+        else
             let reattachMs ← envNat "RC_REATTACH_GRACE_MS" 60000
             let termMs ← envNat "RC_TERM_GRACE_MS" 350
             let maxRunMs ← envNat "RC_MAX_RUNTIME_MS" 1800000

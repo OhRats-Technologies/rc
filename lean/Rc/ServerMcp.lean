@@ -81,7 +81,7 @@ def handleLiveMcp (st : ServerRoutes.FullState) (hub : LiveBridge.Hub) (procEnv 
                   | none => pure (ServerRoutes.errJson 504 "node_exec_timeout")
                   | some raw =>
                       let rj := (Json.parse raw).getD (.obj [])
-                      let code := (Json.getNat rj "exitCode").getD 0
+                      let code := (Json.getInt rj "exitCode").getD (-1)
                       let stdout := (Json.getStr rj "stdout").getD ""
                       let body := Json.stringify (.obj [
                         ("jsonrpc", .str "2.0"),

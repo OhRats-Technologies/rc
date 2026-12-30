@@ -21,18 +21,16 @@ def icoSidebar : String := "<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\
 def icoSignOut : String := "<svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"><path d=\"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4\"/><polyline points=\"16 17 21 12 16 7\"/><line x1=\"21\" y1=\"12\" x2=\"9\" y2=\"12\"/></svg>"
 def icoUser : String := "<svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"><circle cx=\"12\" cy=\"8\" r=\"4\"/><path d=\"M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1\"/></svg>"
 
-def dialogs (wsOptions : String) : String :=
-  "<dialog id=\"enrollDlg\"><div class=\"dlg-head\"><h2 class=\"dlg-title\">Enroll device</h2>" ++
+def dialogs (wsOptions originEsc : String) : String :=
+  "<dialog id=\"enrollDlg\"><div class=\"dlg-head\"><h2 class=\"dlg-title\">Enroll a computer</h2>" ++
   "<button class=\"icon-btn\" type=\"button\" onclick=\"enrollDlg.close()\">✕</button></div>" ++
-  "<form id=\"enrollForm\" class=\"auth-form\">" ++
-  "<div class=\"field\"><label for=\"enrWs\">Workspace</label><select id=\"enrWs\">" ++ wsOptions ++ "</select></div>" ++
-  "<div class=\"field\"><label for=\"enrName\">Device name</label><input id=\"enrName\" placeholder=\"macbook-air\" required></div>" ++
-  "<div class=\"field\"><label for=\"enrPlat\">Platform</label><select id=\"enrPlat\">" ++
-  "<option value=\"macOS / arm64\">macOS / arm64</option><option value=\"Linux / amd64\">Linux / amd64</option>" ++
-  "<option value=\"Linux / arm64\">Linux / arm64</option><option value=\"Windows / amd64\">Windows / amd64</option></select></div>" ++
-  "<p class=\"err\" id=\"enrErr\"></p>" ++
-  "<div class=\"dlg-actions\"><button class=\"or-button ghost\" type=\"button\" onclick=\"enrollDlg.close()\">Cancel</button>" ++
-  "<button class=\"or-button\" type=\"submit\">Enroll</button></div></form></dialog>" ++
+  "<div class=\"auth-form\">" ++
+  "<div class=\"field\"><label for=\"enrWs\">Target workspace</label><select id=\"enrWs\">" ++ wsOptions ++ "</select></div>" ++
+  "<p class=\"meta\">Run on the computer you want to connect, then approve the browser link it prints:</p>" ++
+  "<pre class=\"code-box\" id=\"enrCmd\">curl -fsSL https://github.com/OhRats-Technologies/rc/releases/latest/download/install.sh | sh\n" ++
+  "rc enroll --url " ++ originEsc ++ "\nrc service install</pre>" ++
+  "<div class=\"dlg-actions\"><button class=\"or-button ghost\" type=\"button\" onclick=\"enrollDlg.close()\">Close</button>" ++
+  "<button class=\"or-button\" id=\"copyEnrollBtn\" type=\"button\">Copy commands</button></div></div></dialog>" ++
   "<dialog id=\"delAcctDlg\"><div class=\"dlg-head\"><h2 class=\"dlg-title\">Delete account</h2>" ++
   "<button class=\"icon-btn\" type=\"button\" onclick=\"delAcctDlg.close()\">✕</button></div>" ++
   "<p class=\"meta\">This permanently removes your account, owned workspaces, and enrolled devices.</p>" ++

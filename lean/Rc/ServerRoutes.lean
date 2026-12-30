@@ -20,7 +20,7 @@ live MCP tools, and the shared 2D cell-grid TUI + static browser viewer.
 -/
 namespace Rc.ServerRoutes
 
-def serverVersion : String := "rc-lean 0.23.2"
+def serverVersion : String := "rc-lean 0.24.0"
 
 structure FullState where
   nodeName : String
@@ -61,15 +61,12 @@ def resolveUser (pol : Auth.AuthPolicy) (st : FullState) (now : WallMs)
 def errJson (status : Nat) (msg : String) : Http.Response := ServerWeb.errJson status msg
 
 def tuiOfState (st : FullState) (onlineIds : List String := []) : Tui.TuiState :=
-  let devs := ⟨"local", st.nodeName, "local", true, true⟩ ::
-    st.domain.devices.map fun d => ⟨d.id, d.name, d.platform, onlineIds.contains d.id, false⟩
+  let devs := ⟨"local", st.nodeName, "local", true, true, "server"⟩ ::
+    st.domain.devices.map fun d => ⟨d.id, d.name, d.platform, onlineIds.contains d.id, false, "enrolled"⟩
   let rows := st.domain.processes.map fun p =>
-    let ps := match p.state with
-      | .starting | .running => Tui.ProcStatus.running
-      | .exited => Tui.ProcStatus.exited (p.exitCode.getD 0)
-      | .lost => Tui.ProcStatus.lost
-    ⟨p.id, p.command, 0, ps, p.journal.totalBytes, []⟩
-  ⟨st.nodeName, st.publicMode, isLocked st.lock, devs, "local", rows, 0, .none, .normal, ""⟩
+    let ps := match p.state with | .starting | .running => Tui.RunStatus.running | .exited => Tui.RunStatus.exited (p.exitCode.getD 0) | .lost => Tui.RunStatus.lost
+    ⟨p.id, p.deviceId, p.command, 0, ps, p.journal.totalBytes, []⟩
+  ⟨st.nodeName, .signedOut st.nodeName, [], devs, 0, rows, .none, .normal, ""⟩
 
 def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.OAuthPolicy)
     (now : WallMs) (freshHex : String) (freshChal : ByteArray)
