@@ -10,7 +10,7 @@ RUN bun run build:client
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS lean-build
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl git build-essential libssl-dev \
+      ca-certificates curl git build-essential libssl-dev python3 \
  && rm -rf /var/lib/apt/lists/*
 COPY lean/lean-toolchain /tmp/lean-toolchain
 RUN set -eu; \
