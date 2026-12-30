@@ -175,7 +175,7 @@ def encDev (d : Domain.Device) : Value :=
 private def decDevGen (strict : Bool) (v : Value) : Option Domain.Device := do
   let id ← getStr v "id"; let ws ← getStr v "ws"; let name ← getStr v "name"
   let plat ← strField strict v "plat" "linux"; let pk ← hexField strict v "pk"
-  let gen ← natField strict v "gen" 0; let ver ← strField strict v "ver" ""; pure ⟨id, ws, name, plat, pk, gen, ver⟩
+  let gen ← natField strict v "gen" 0; let ver ← strField false v "ver" ""; pure ⟨id, ws, name, plat, pk, gen, ver⟩
 
 def decDev (v : Value) : Option Domain.Device := decDevGen true v
 def decDevLegacy (v : Value) : Option Domain.Device := decDevGen false v
