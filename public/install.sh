@@ -46,7 +46,11 @@ download "$asset_url" "$TMPDIR_PATH/$ASSET"
 download "$sums_url" "$TMPDIR_PATH/SHA256SUMS"
 expected=$(awk -v a="$ASSET" '$2 == a {print $1}' "$TMPDIR_PATH/SHA256SUMS")
 test -n "$expected" || { echo "no checksum entry for $ASSET" >&2; exit 1; }
-actual=$(shasum -a 256 "$TMPDIR_PATH/$ASSET" | awk '{print $1}')
+if command -v sha256sum >/dev/null 2>&1; then
+  actual=$(sha256sum "$TMPDIR_PATH/$ASSET" | awk '{print $1}')
+else
+  actual=$(shasum -a 256 "$TMPDIR_PATH/$ASSET" | awk '{print $1}')
+fi
 [ "$expected" = "$actual" ] || { echo "checksum mismatch for $ASSET" >&2; exit 1; }
 
 mkdir -p "$BIN_DIR"

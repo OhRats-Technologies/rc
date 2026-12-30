@@ -23,7 +23,7 @@ done
 # usual Homebrew/MacPorts prefixes (/opt/homebrew, /usr/local, /opt/local).
 ossl_inc=""
 ossl_lib=""
-for d in /opt/homebrew /usr/local /opt/local; do
+for d in /opt/homebrew/opt/openssl@3 /usr/local/opt/openssl@3 /opt/homebrew /usr/local /opt/local; do
   if [ -f "$d/include/openssl/evp.h" ]; then
     ossl_inc="-I$d/include"
     ossl_lib="-L$d/lib"

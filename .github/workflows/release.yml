@@ -18,7 +18,7 @@ jobs:
         include:
           - os: ubuntu-latest
             asset: rc-linux-amd64
-          - os: macos-15
+          - os: macos-latest
             asset: rc-darwin-arm64
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +34,7 @@ jobs:
           sh lean/scripts/build-exe.sh
           sh lean/scripts/smoke.sh dist/rc 18099
           python3 lean/scripts/user-journeys.py dist/rc 18110
+          python3 lean/scripts/node-e2e.py dist/rc 18125
           cp dist/rc "${{ matrix.asset }}"
           tar -czf "${{ matrix.asset }}.tar.gz" -C dist rc
       - uses: actions/upload-artifact@v4

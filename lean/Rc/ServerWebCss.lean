@@ -123,7 +123,7 @@ def stylesheet : String :=
   "text-transform:uppercase;color:var(--or-text-subtle);border-bottom:1px solid var(--or-border-subtle);font-weight:500}" ++
   ".tbl td{padding:14px 16px;border-bottom:1px solid var(--or-border-subtle);vertical-align:middle;font-size:13.5px}" ++
   ".tbl tr:last-child td{border-bottom:0}" ++
-  ".tbl tbody tr{cursor:pointer}.tbl tbody tr:hover{background:var(--or-surface-hover)}" ++
+  ".tbl tbody tr[onclick]{cursor:pointer}.tbl tbody tr:hover{background:var(--or-surface-hover)}" ++
   ".plat-badge{display:inline-block;padding:4px 8px;border:1px solid var(--or-border-subtle);" ++
   "font-family:var(--or-font-mono);font-size:11.5px;color:var(--or-text-muted)}" ++
   ".stat-pill{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border:1px solid var(--or-border-subtle);" ++
@@ -141,6 +141,7 @@ def stylesheet : String :=
   "dialog::backdrop{background:rgba(10,10,10,.72)}" ++
   ".dlg-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}" ++
   ".dlg-title{margin:0;font-size:18px;font-weight:500}.dlg-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}" ++
+  "@media(hover:none){.row-more{opacity:1}}" ++
   "@media(max-width:760px){.site-shell{grid-template-columns:1fr}.site-sidebar{display:none}.main-stage{padding:20px}.metrics{grid-template-columns:1fr 1fr}}"
 
 end Rc.ServerWebCss

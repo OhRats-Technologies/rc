@@ -20,7 +20,7 @@ live MCP tools, and the shared 2D cell-grid TUI + static browser viewer.
 -/
 namespace Rc.ServerRoutes
 
-def serverVersion : String := "rc-lean 0.23.0"
+def serverVersion : String := "rc-lean 0.23.1"
 
 structure FullState where
   nodeName : String
@@ -152,6 +152,8 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
             else
               let a' := { st.auth with
                 users := st.auth.users.filter fun u => decide (u.id ≠ uid)
+                creds := st.auth.creds.filter fun c => decide (c.userId ≠ uid)
+                apiKeys := st.auth.apiKeys.filter fun k => decide (k.userId ≠ uid)
                 sessions := st.auth.sessions.filter fun s => decide (s.userId ≠ uid) }
               let d' := Domain.deleteAccount st.domain uid
               ({ st with auth := a', domain := d' }, Http.jsonResponse 200 "{\"deleted\":true}")

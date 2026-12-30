@@ -60,6 +60,10 @@ def decodeFrame (bs : ByteArray) : Option (WsFrame × ByteArray) :=
       if len0 < 126 then (len0, 2)
       else if len0 = 126 && bs.size ≥ 4 then
         ((bs.data.getD 2 0).toNat * 256 + (bs.data.getD 3 0).toNat, 4)
+      else if len0 = 127 && bs.size ≥ 10 then
+        let hi := (bs.data.getD 6 0).toNat * 16777216 + (bs.data.getD 7 0).toNat * 65536
+        let lo := (bs.data.getD 8 0).toNat * 256 + (bs.data.getD 9 0).toNat
+        (hi + lo, 10)
       else (0, bs.size + 1)
     let maskLen := if masked then 4 else 0
     if off + maskLen + plen > bs.size then none
@@ -86,6 +90,23 @@ def encodeFrame (op : WsOpcode) (payload : ByteArray) : ByteArray :=
     else
       ByteArray.mk #[opcodeByte op, 126, (payload.size / 256).toUInt8, (payload.size % 256).toUInt8]
   head ++ payload
+
+/-- Encode one client-to-server masked RFC 6455 frame (`MASK = 1`, 4-byte masking key). -/
+def encodeClientFrame (op : WsOpcode) (payload mask4 : ByteArray) : ByteArray :=
+  let m0 := mask4.data.getD 0 0x37
+  let m1 := mask4.data.getD 1 0xfa
+  let m2 := mask4.data.getD 2 0x21
+  let m3 := mask4.data.getD 3 0x3d
+  let head : ByteArray :=
+    if payload.size < 126 then
+      ByteArray.mk #[opcodeByte op, (0x80 ||| payload.size).toUInt8, m0, m1, m2, m3]
+    else
+      ByteArray.mk #[opcodeByte op, (0x80 ||| 126).toUInt8,
+        (payload.size / 256).toUInt8, (payload.size % 256).toUInt8, m0, m1, m2, m3]
+  let masked := ((List.range payload.size).map fun i =>
+    let mb := match i % 4 with | 0 => m0 | 1 => m1 | 2 => m2 | _ => m3
+    payload.data.getD i 0 ^^^ mb).toByteArray
+  head ++ masked
 
 theorem encodeFrame_size_short (op : WsOpcode) (p : ByteArray) (h : p.size < 126) :
     (encodeFrame op p).size = 2 + p.size := by

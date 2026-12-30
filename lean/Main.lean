@@ -9,6 +9,7 @@ import Rc.Tui
 import Rc.TuiApp
 import Rc.Upgrade
 import Rc.NodeClient
+import Rc.NodeAgent
 
 /-!
 # Main: Single `rc` native binary (CLI + TUI + QR pair + daemon + `rc serve`)
@@ -18,7 +19,7 @@ environment variables) and are passed explicitly into the parametric formal core
 -/
 namespace RcMain
 
-def versionText : String := "rc-lean 0.23.0 (lean/native-runtime)"
+def versionText : String := "rc-lean 0.23.1 (lean/native-runtime)"
 
 def helpText : String :=
   "rc - remote device control plane\n\n" ++
@@ -48,7 +49,9 @@ def envStr (name : String) (fallback : String) : IO String := do
 
 def resolveStateDir : Option String → IO String
   | some s => pure s
-  | none => envStr "RC_STATE_DIR" ".rc-state"
+  | none => do
+      let env ← envStr "RC_STATE_DIR" ""
+      if !env.isEmpty then pure env else pure ((← Rc.NodeClient.configDir) ++ "/state")
 
 def ensureDir (dir : String) : IO Unit := do
   try IO.FS.createDirAll dir catch _ => pure ()
@@ -146,17 +149,20 @@ def dispatch : Rc.Cli.Command → IO UInt32
         IO.eprintln s!"rc: run: could not acquire lock {stateDir}/run.lock"
         pure 1
       else do
-        let reattachMs ← envNat "RC_REATTACH_GRACE_MS" 60000
-        let termMs ← envNat "RC_TERM_GRACE_MS" 350
-        let maxRunMs ← envNat "RC_MAX_RUNTIME_MS" 1800000
-        let journalLim ← envNat "RC_JOURNAL_LIMIT" 262144
-        let readChunk ← envNat "RC_READ_CHUNK" 65536
-        let pol : Rc.Lease.LeasePolicy :=
-          ⟨⟨reattachMs⟩, ⟨termMs⟩, some ⟨maxRunMs⟩⟩
-        let lim := max 1 journalLim
-        let ref ← IO.mkRef ([] : List Rc.Exec.DaemonEntry)
-        IO.println "rc-daemon ready"
-        Rc.Exec.daemonLoop stateDir pol lim (Nat.le_max_left 1 journalLim) readChunk ref
+        match ← Rc.NodeAgent.loadEnrollment with
+        | some enr => Rc.NodeAgent.runLoop enr
+        | none =>
+            let reattachMs ← envNat "RC_REATTACH_GRACE_MS" 60000
+            let termMs ← envNat "RC_TERM_GRACE_MS" 350
+            let maxRunMs ← envNat "RC_MAX_RUNTIME_MS" 1800000
+            let journalLim ← envNat "RC_JOURNAL_LIMIT" 262144
+            let readChunk ← envNat "RC_READ_CHUNK" 65536
+            let pol : Rc.Lease.LeasePolicy :=
+              ⟨⟨reattachMs⟩, ⟨termMs⟩, some ⟨maxRunMs⟩⟩
+            let lim := max 1 journalLim
+            let ref ← IO.mkRef ([] : List Rc.Exec.DaemonEntry)
+            IO.println "rc-daemon ready"
+            Rc.Exec.daemonLoop stateDir pol lim (Nat.le_max_left 1 journalLim) readChunk ref
   | .pair urlOpt => runPair urlOpt
   | .tui stateDirOpt => do
       let stateDir ← resolveStateDir stateDirOpt

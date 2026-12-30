@@ -24,12 +24,16 @@
 # define RC_SEND_FLAGS 0
 #endif
 lean_obj_res rc_socket_listen(uint32_t portArg) {
+    signal(SIGPIPE, SIG_IGN);
     uint32_t port = portArg;
     if (port > 65535u) return rc_none();
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return rc_none();
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -46,6 +50,10 @@ lean_obj_res rc_socket_accept(uint32_t listenArg) {
     int c = accept(fd, NULL, NULL);
     if (c < 0) return rc_none(); /* EINTR is none in v1; caller retries */
     fcntl(c, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     return rc_some_u32((uint32_t)c);
 }
 /* Option ByteArray: ONE recv, no loop; EINTR/EOF/error -> none. On a
@@ -57,9 +65,12 @@ lean_obj_res rc_socket_read(uint32_t fdArg, uint32_t maxArg) {
     if (fd < 0 || max == 0) return rc_none();
     uint8_t * buf = malloc(max);
     if (buf == NULL) return rc_none();
-    ssize_t n = recv(fd, buf, max, 0);
-    if (n < 0 && (errno == ENOTSOCK || errno == EINVAL || errno == ENOTCONN))
-        n = read(fd, buf, max);
+    ssize_t n;
+    do {
+        n = recv(fd, buf, max, 0);
+        if (n < 0 && (errno == ENOTSOCK || errno == EINVAL || errno == ENOTCONN))
+            n = read(fd, buf, max);
+    } while (n < 0 && errno == EINTR);
     if (n <= 0) { free(buf); return rc_none(); }
     lean_obj_res r = rc_some(rc_bytes(buf, (size_t)n));
     free(buf);

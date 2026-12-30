@@ -51,7 +51,7 @@ static char * rc_flock_path = NULL;
 lean_obj_res rc_flock_nb(lean_obj_arg path) {
     const char * p = rc_cstr(path);
     if (rc_flock_fd >= 0) return rc_bool(strcmp(p, rc_flock_path) == 0);
-    int fd = open(p, O_CREAT | O_RDWR, 0600);
+    int fd = open(p, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     if (fd < 0) return rc_bool(0);
     while (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         if (errno != EINTR) { close(fd); return rc_bool(0); }

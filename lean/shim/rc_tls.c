@@ -1,15 +1,31 @@
-/* Minimal POSIX TCP + OpenSSL TLS client binding for Rc.HttpClient (no curl). */
+/* Minimal POSIX TCP + OpenSSL TLS client binding for Rc.HttpClient & Rc.NodeAgent. */
 #include <lean/lean.h>
+#if !defined(_WIN32)
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <openssl/x509v3.h>
+#include <arpa/inet.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <netdb.h>
-#include <unistd.h>
-#include <string.h>
+#include <poll.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static void ignore_sigpipe(void) {
+    static int done = 0;
+    if (!done) { signal(SIGPIPE, SIG_IGN); done = 1; }
+}
 
 static int tcp_dial(const char *host, uint16_t port) {
+    ignore_sigpipe();
     struct addrinfo hints, *res = NULL, *rp;
     char port_s[16];
     memset(&hints, 0, sizeof(hints));
@@ -21,6 +37,11 @@ static int tcp_dial(const char *host, uint16_t port) {
     for (rp = res; rp != NULL; rp = rp->ai_next) {
         fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
         if (fd < 0) continue;
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
         struct timeval tv = { 15, 0 };
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
@@ -31,9 +52,59 @@ static int tcp_dial(const char *host, uint16_t port) {
     return fd;
 }
 
-static lean_obj_res mk_none_io(void) {
-    return lean_io_result_mk_ok(lean_box(0));
+static int is_ip_literal(const char *host) {
+    struct in_addr a4; struct in6_addr a6;
+    return inet_pton(AF_INET, host, &a4) == 1 || inet_pton(AF_INET6, host, &a6) == 1;
 }
+
+static int tls_attach(int fd, const char *host, SSL_CTX **out_ctx, SSL **out_ssl) {
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    if (!ctx) return 0;
+    SSL_CTX_set_default_verify_paths(ctx);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    SSL *ssl = SSL_new(ctx);
+    if (!ssl) { SSL_CTX_free(ctx); return 0; }
+    if (is_ip_literal(host)) {
+        X509_VERIFY_PARAM *vp = SSL_get0_param(ssl);
+        if (!X509_VERIFY_PARAM_set1_ip_asc(vp, host)) {
+            SSL_free(ssl); SSL_CTX_free(ctx); return 0;
+        }
+    } else {
+        SSL_set_tlsext_host_name(ssl, host);
+        if (!SSL_set1_host(ssl, host)) {
+            SSL_free(ssl); SSL_CTX_free(ctx); return 0;
+        }
+    }
+    SSL_set_fd(ssl, fd);
+    if (SSL_connect(ssl) != 1) {
+        SSL_free(ssl); SSL_CTX_free(ctx); return 0;
+    }
+    *out_ctx = ctx; *out_ssl = ssl;
+    return 1;
+}
+
+static int write_all_stream(int fd, SSL *ssl, const uint8_t *buf, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n;
+        if (ssl) {
+            n = SSL_write(ssl, buf + sent, (int)(len - sent));
+            if (n <= 0) {
+                int err = SSL_get_error(ssl, (int)n);
+                if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) continue;
+                return 0;
+            }
+        } else {
+            n = write(fd, buf + sent, len - sent);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return 0;
+        }
+        sent += (size_t)n;
+    }
+    return 1;
+}
+
+static lean_obj_res mk_none_io(void) { return lean_io_result_mk_ok(lean_box(0)); }
 
 static lean_obj_res mk_some_bytes_io(const uint8_t *buf, size_t len) {
     lean_object *ba = lean_alloc_sarray(1, len, len);
@@ -47,58 +118,158 @@ lean_obj_res rc_http_exchange(b_lean_obj_arg host_s, uint32_t port, uint8_t use_
                               b_lean_obj_arg req_ba, lean_obj_arg w) {
     (void)w;
     const char *host = lean_string_cstr(host_s);
-    const uint8_t *req = lean_sarray_cptr(req_ba);
-    size_t req_len = lean_sarray_size(req_ba);
     int fd = tcp_dial(host, (uint16_t)port);
     if (fd < 0) return mk_none_io();
-
-    SSL_CTX *ctx = NULL;
-    SSL *ssl = NULL;
-    if (use_tls) {
-        ctx = SSL_CTX_new(TLS_client_method());
-        if (!ctx) { close(fd); return mk_none_io(); }
-        SSL_CTX_set_default_verify_paths(ctx);
-        ssl = SSL_new(ctx);
-        SSL_set_tlsext_host_name(ssl, host);
-        SSL_set_fd(ssl, fd);
-        if (SSL_connect(ssl) != 1) {
-            SSL_free(ssl); SSL_CTX_free(ctx); close(fd); return mk_none_io();
-        }
+    SSL_CTX *ctx = NULL; SSL *ssl = NULL;
+    if (use_tls && !tls_attach(fd, host, &ctx, &ssl)) { close(fd); return mk_none_io(); }
+    if (!write_all_stream(fd, ssl, lean_sarray_cptr(req_ba), lean_sarray_size(req_ba))) {
+        if (ssl) { SSL_free(ssl); SSL_CTX_free(ctx); }
+        close(fd); return mk_none_io();
     }
-
-    size_t sent = 0;
-    while (sent < req_len) {
-        ssize_t n = use_tls ? SSL_write(ssl, req + sent, (int)(req_len - sent))
-                            : write(fd, req + sent, req_len - sent);
-        if (n <= 0) {
-            if (ssl) { SSL_free(ssl); SSL_CTX_free(ctx); }
-            close(fd); return mk_none_io();
-        }
-        sent += (size_t)n;
-    }
-
     size_t cap = 65536, len = 0;
     uint8_t *out = malloc(cap);
     if (!out) {
         if (ssl) { SSL_free(ssl); SSL_CTX_free(ctx); }
         close(fd); return mk_none_io();
     }
+    int failed = 0;
     for (;;) {
         if (len + 16384 > cap) {
             if (cap >= 64 * 1024 * 1024) break;
             cap *= 2;
             uint8_t *nb = realloc(out, cap);
-            if (!nb) break;
+            if (!nb) { failed = 1; break; }
             out = nb;
         }
-        ssize_t n = use_tls ? SSL_read(ssl, out + len, 16384)
-                            : read(fd, out + len, 16384);
-        if (n <= 0) break;
+        ssize_t n;
+        if (ssl) {
+            n = SSL_read(ssl, out + len, 16384);
+            if (n <= 0) {
+                int err = SSL_get_error(ssl, (int)n);
+                if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) continue;
+                if (err != SSL_ERROR_ZERO_RETURN && len == 0) failed = 1;
+                break;
+            }
+        } else {
+            n = read(fd, out + len, 16384);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) { failed = 1; break; }
+            if (n == 0) break;
+        }
         len += (size_t)n;
     }
     if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); }
     close(fd);
+    if (failed) { free(out); return mk_none_io(); }
     lean_obj_res r = mk_some_bytes_io(out, len);
     free(out);
     return r;
 }
+
+#define RC_TLS_SLOTS 32
+typedef struct { int used; int fd; SSL_CTX *ctx; SSL *ssl; } rc_tls_slot;
+static rc_tls_slot g_tls_slots[RC_TLS_SLOTS];
+static pthread_mutex_t g_tls_mu = PTHREAD_MUTEX_INITIALIZER;
+
+lean_obj_res rc_tls_connect(b_lean_obj_arg host_s, uint32_t port, uint8_t use_tls, lean_obj_arg w) {
+    (void)w;
+    const char *host = lean_string_cstr(host_s);
+    int fd = tcp_dial(host, (uint16_t)port);
+    if (fd < 0) return mk_none_io();
+    SSL_CTX *ctx = NULL; SSL *ssl = NULL;
+    if (use_tls && !tls_attach(fd, host, &ctx, &ssl)) { close(fd); return mk_none_io(); }
+    struct timeval tv = { 10, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    pthread_mutex_lock(&g_tls_mu);
+    int slot = -1;
+    for (int i = 0; i < RC_TLS_SLOTS; i++) if (!g_tls_slots[i].used) { slot = i; break; }
+    if (slot >= 0) {
+        g_tls_slots[slot].used = 1; g_tls_slots[slot].fd = fd;
+        g_tls_slots[slot].ctx = ctx; g_tls_slots[slot].ssl = ssl;
+    }
+    pthread_mutex_unlock(&g_tls_mu);
+    if (slot < 0) {
+        if (ssl) { SSL_free(ssl); SSL_CTX_free(ctx); }
+        close(fd); return mk_none_io();
+    }
+    lean_object *some = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(some, 0, lean_box_uint32((uint32_t)slot));
+    return lean_io_result_mk_ok(some);
+}
+
+lean_obj_res rc_tls_write(uint32_t h, b_lean_obj_arg data_ba, lean_obj_arg w) {
+    (void)w;
+    if (h >= RC_TLS_SLOTS || !g_tls_slots[h].used) return lean_io_result_mk_ok(lean_box(0));
+    rc_tls_slot *s = &g_tls_slots[h];
+    int ok = write_all_stream(s->fd, s->ssl, lean_sarray_cptr(data_ba), lean_sarray_size(data_ba));
+    return lean_io_result_mk_ok(lean_box(ok ? 1 : 0));
+}
+
+lean_obj_res rc_tls_read(uint32_t h, uint32_t max_bytes, lean_obj_arg w) {
+    (void)w;
+    if (h >= RC_TLS_SLOTS || !g_tls_slots[h].used) return mk_none_io();
+    rc_tls_slot *s = &g_tls_slots[h];
+    size_t cap = max_bytes == 0 ? 1 : (max_bytes > 65536 ? 65536 : max_bytes);
+    uint8_t *buf = malloc(cap);
+    if (!buf) return mk_none_io();
+    ssize_t n;
+    for (;;) {
+        if (s->ssl) {
+            n = SSL_read(s->ssl, buf, (int)cap);
+            if (n <= 0) {
+                int err = SSL_get_error(s->ssl, (int)n);
+                if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) continue;
+                if (err == SSL_ERROR_ZERO_RETURN) { n = 0; break; }
+                free(buf); return mk_none_io();
+            }
+            break;
+        } else {
+            n = read(s->fd, buf, cap);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) { free(buf); return mk_none_io(); }
+            break;
+        }
+    }
+    lean_obj_res r = mk_some_bytes_io(buf, (size_t)n);
+    free(buf);
+    return r;
+}
+
+lean_obj_res rc_tls_poll(uint32_t h, uint32_t timeout_ms, lean_obj_arg w) {
+    (void)w;
+    if (h >= RC_TLS_SLOTS || !g_tls_slots[h].used) return mk_none_io();
+    rc_tls_slot *s = &g_tls_slots[h];
+    if (s->ssl && SSL_pending(s->ssl) > 0) {
+        lean_object *some = lean_alloc_ctor(1, 1, 0);
+        lean_ctor_set(some, 0, lean_box(1));
+        return lean_io_result_mk_ok(some);
+    }
+    struct pollfd pfd = { s->fd, POLLIN, 0 };
+    int t = timeout_ms > 2147483647u ? 2147483647 : (int)timeout_ms;
+    int r;
+    do { pfd.revents = 0; r = poll(&pfd, 1, t); } while (r < 0 && errno == EINTR);
+    if (r < 0) return mk_none_io();
+    if (r == 0 || (pfd.revents & (POLLIN | POLLHUP)) != 0) {
+        lean_object *some = lean_alloc_ctor(1, 1, 0);
+        lean_ctor_set(some, 0, lean_box(r == 0 ? 0 : 1));
+        return lean_io_result_mk_ok(some);
+    }
+    return mk_none_io();
+}
+
+lean_obj_res rc_tls_close(uint32_t h, lean_obj_arg w) {
+    (void)w;
+    pthread_mutex_lock(&g_tls_mu);
+    if (h >= RC_TLS_SLOTS || !g_tls_slots[h].used) {
+        pthread_mutex_unlock(&g_tls_mu);
+        return lean_io_result_mk_ok(lean_box(0));
+    }
+    rc_tls_slot s = g_tls_slots[h];
+    memset(&g_tls_slots[h], 0, sizeof(g_tls_slots[h]));
+    pthread_mutex_unlock(&g_tls_mu);
+    if (s.ssl) { SSL_shutdown(s.ssl); SSL_free(s.ssl); }
+    if (s.ctx) SSL_CTX_free(s.ctx);
+    close(s.fd);
+    return lean_io_result_mk_ok(lean_box(1));
+}
+#endif

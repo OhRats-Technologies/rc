@@ -90,6 +90,21 @@ def ttySizeRaw : IO (Array UInt32) := pure #[]
 @[extern "rc_http_exchange"]
 def httpExchange (host : @& String) (port : UInt32) (useTls : Bool) (req : @& ByteArray) : IO (Option ByteArray) := pure none
 
+@[extern "rc_tls_connect"]
+def tlsConnect (host : @& String) (port : UInt32) (useTls : Bool) : IO (Option UInt32) := pure none
+
+@[extern "rc_tls_write"]
+def tlsWrite (h : UInt32) (data : @& ByteArray) : IO Bool := pure false
+
+@[extern "rc_tls_read"]
+def tlsRead (h : UInt32) (maxBytes : UInt32) : IO (Option ByteArray) := pure none
+
+@[extern "rc_tls_poll"]
+def tlsPoll (h : UInt32) (timeoutMs : UInt32) : IO (Option Bool) := pure none
+
+@[extern "rc_tls_close"]
+def tlsClose (h : UInt32) : IO Bool := pure false
+
 def ttySize : IO (Option (Nat × Nat)) := do
   let a ← ttySizeRaw
   match a.toList with

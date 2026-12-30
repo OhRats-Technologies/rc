@@ -47,12 +47,25 @@ def skipWs : List Char → List Char
   | ' ' :: cs | '\t' :: cs | '\n' :: cs | '\r' :: cs => skipWs cs
   | cs => cs
 
+def hexDigitVal (c : Char) : Option Nat :=
+  if '0' ≤ c ∧ c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c ∧ c ≤ 'f' then some (10 + c.toNat - 'a'.toNat)
+  else if 'A' ≤ c ∧ c ≤ 'F' then some (10 + c.toNat - 'A'.toNat)
+  else none
+
 def parseStrAux : List Char → List Char → Option (String × List Char)
   | [], _ => none
   | '"' :: rest, acc => some (String.ofList acc.reverse, rest)
+  | '\\' :: 'u' :: h1 :: h2 :: h3 :: h4 :: rest, acc =>
+      match hexDigitVal h1, hexDigitVal h2, hexDigitVal h3, hexDigitVal h4 with
+      | some a, some b, some c, some d =>
+          let cp := a * 4096 + b * 256 + c * 16 + d
+          parseStrAux rest (Char.ofNat cp :: acc)
+      | _, _, _, _ => none
   | '\\' :: c :: rest, acc =>
       let ch := match c with
-        | 'n' => '\n' | 'r' => '\r' | 't' => '\t' | '"' => '"' | '\\' => '\\' | _ => c
+        | 'n' => '\n' | 'r' => '\r' | 't' => '\t' | '"' => '"' | '\\' => '\\'
+        | '/' => '/' | 'b' => Char.ofNat 8 | 'f' => Char.ofNat 12 | _ => c
       parseStrAux rest (ch :: acc)
   | c :: rest, acc => parseStrAux rest (c :: acc)
 

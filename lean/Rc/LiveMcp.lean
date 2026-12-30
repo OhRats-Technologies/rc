@@ -192,6 +192,8 @@ def viewImage (env : ProcEnv) (relPath : String) : IO (Except String String) := 
   else
     try
       let bs ← IO.FS.readBinFile (env.assetsDir ++ "/" ++ relPath)
+      let mime := sniffMime bs
+      if mime == "application/octet-stream" then return .error "unsupported_image_format"
       let b64 := WebAuthn.encodeBase64Std bs
       let mime := sniffMime bs
       let res := Json.Value.obj [

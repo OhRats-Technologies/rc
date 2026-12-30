@@ -50,29 +50,37 @@ def serveSse (hub : Hub) (fd : UInt32) : IO Unit := do
 def sendWsText (fd : UInt32) (txt : String) : IO Bool :=
   RealFFI.socketWrite fd (WsRelay.encodeFrame .text txt.toUTF8)
 
-partial def nodeLoop (hub : Hub) (devId : String) (fd : UInt32) : IO Unit := do
+partial def dispatchNodeFrames (hub : Hub) (devId : String) (fd : UInt32) (bs : ByteArray) : IO (Bool × ByteArray) := do
+  match WsRelay.decodeFrame bs with
+  | none => pure (true, bs)
+  | some (f, rem) =>
+      match f.opcode with
+      | .close =>
+          let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .close ByteArray.empty)
+          pure (false, ByteArray.empty)
+      | .ping =>
+          let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .pong f.payload)
+          dispatchNodeFrames hub devId fd rem
+      | .pong => dispatchNodeFrames hub devId fd rem
+      | _ =>
+          let frame := WsRelay.encodeFrame .text f.payload
+          for (tid, cfd) in ← hub.termClients.get do
+            if tid == devId then let _ ← RealFFI.socketWrite cfd frame
+          dispatchNodeFrames hub devId fd rem
+
+partial def nodeLoop (hub : Hub) (devId : String) (fd : UInt32) (buf : ByteArray := ByteArray.empty) : IO Unit := do
   match ← RealFFI.pollFd fd 30000 with
   | some true =>
       match ← RealFFI.socketRead fd 65536 with
       | none => pure ()
       | some bs =>
           if bs.size == 0 then pure ()
-          else match WsRelay.decodeFrame bs with
-          | none => pure ()
-          | some (f, _) =>
-              match f.opcode with
-              | .close => let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .close ByteArray.empty)
-              | .ping =>
-                  let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .pong f.payload)
-                  nodeLoop hub devId fd
-              | _ =>
-                  let frame := WsRelay.encodeFrame .text f.payload
-                  for (tid, cfd) in ← hub.termClients.get do
-                    if tid == devId then let _ ← RealFFI.socketWrite cfd frame
-                  nodeLoop hub devId fd
+          else
+            let (alive, rem) ← dispatchNodeFrames hub devId fd (buf ++ bs)
+            if alive then nodeLoop hub devId fd rem
   | _ =>
       let ok ← RealFFI.socketWrite fd (WsRelay.encodeFrame .ping ByteArray.empty)
-      if ok then nodeLoop hub devId fd else pure ()
+      if ok then nodeLoop hub devId fd buf else pure ()
 
 def onlineIds (hub : Hub) : IO (List String) := do
   pure ((← hub.nodeConns.get).map Prod.fst)
@@ -80,31 +88,42 @@ def onlineIds (hub : Hub) : IO (List String) := do
 def handleNodeConnect (hub : Hub) (devId : String) (fd : UInt32) : IO Unit := do
   hub.nodeConns.modify fun xs => (devId, fd) :: xs.filter fun p => p.1 != devId
   broadcastSse hub "device.online" (Json.stringify (.obj [("deviceId", .str devId)]))
-  try nodeLoop hub devId fd finally
-    hub.nodeConns.modify (·.filter fun p => p.2 != fd)
-    broadcastSse hub "device.offline" (Json.stringify (.obj [("deviceId", .str devId)]))
+  try nodeLoop hub devId fd ByteArray.empty finally
+    let wasActive ← hub.nodeConns.modifyGet fun xs =>
+      let still := xs.any fun p => p.1 == devId && p.2 == fd
+      (still, xs.filter fun p => p.2 != fd)
+    if wasActive then
+      broadcastSse hub "device.offline" (Json.stringify (.obj [("deviceId", .str devId)]))
 
-partial def termLoop (fd nodeFd : UInt32) : IO Unit := do
+partial def dispatchTermFrames (fd nodeFd : UInt32) (bs : ByteArray) : IO (Bool × ByteArray) := do
+  match WsRelay.decodeFrame bs with
+  | none => pure (true, bs)
+  | some (f, rem) =>
+      match f.opcode with
+      | .close =>
+          let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .close ByteArray.empty)
+          pure (false, ByteArray.empty)
+      | .ping =>
+          let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .pong f.payload)
+          dispatchTermFrames fd nodeFd rem
+      | .pong => dispatchTermFrames fd nodeFd rem
+      | _ =>
+          let ok ← RealFFI.socketWrite nodeFd (WsRelay.encodeFrame .text f.payload)
+          if !ok then pure (false, ByteArray.empty) else dispatchTermFrames fd nodeFd rem
+
+partial def termLoop (fd nodeFd : UInt32) (buf : ByteArray := ByteArray.empty) : IO Unit := do
   match ← RealFFI.pollFd fd 30000 with
   | some true =>
       match ← RealFFI.socketRead fd 16384 with
       | none => pure ()
       | some bs =>
           if bs.size == 0 then pure ()
-          else match WsRelay.decodeFrame bs with
-          | none => pure ()
-          | some (f, _) =>
-              match f.opcode with
-              | .close => pure ()
-              | .ping =>
-                  let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .pong f.payload)
-                  termLoop fd nodeFd
-              | _ =>
-                  let ok ← RealFFI.socketWrite nodeFd (WsRelay.encodeFrame .text f.payload)
-                  if ok then termLoop fd nodeFd
+          else
+            let (alive, rem) ← dispatchTermFrames fd nodeFd (buf ++ bs)
+            if alive then termLoop fd nodeFd rem
   | _ =>
       let ok ← RealFFI.socketWrite fd (WsRelay.encodeFrame .ping ByteArray.empty)
-      if ok then termLoop fd nodeFd
+      if ok then termLoop fd nodeFd buf
 
 def presenceOf (hub : Hub) (devId : String) : IO TerminalGate.DevicePresence := do
   match (← hub.nodeConns.get).find? fun p => p.1 == devId with
@@ -116,7 +135,8 @@ calling this for an offline device is a Lean compile-time type error. -/
 def handleTerminalWs (hub : Hub) (node : TerminalGate.ConnectedNode) (fd : UInt32) : IO Unit := do
   hub.termClients.modify ((node.deviceId, fd) :: ·)
   let _ ← sendWsText node.nodeFd "{\"type\":\"term.open\"}"
-  try termLoop fd node.nodeFd finally
+  try termLoop fd node.nodeFd ByteArray.empty finally
     hub.termClients.modify (·.filter fun p => p.2 != fd)
+    let _ ← sendWsText node.nodeFd "{\"type\":\"term.close\"}"
 
 end Rc.LiveBridge

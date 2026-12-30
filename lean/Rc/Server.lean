@@ -18,16 +18,16 @@ def handleLiveMcp (st : ServerRoutes.FullState) (procEnv : LiveMcp.ProcEnv)
     (onlineIds : List String) (now : WallMs) (req : Http.Request) : IO Http.Response := do
   if req.method ≠ .POST then pure (ServerRoutes.errJson 405 "method_not_allowed")
   else
-    let held : Cap :=
+    let (held, callerUid) : Cap × Option String :=
       match Http.getHeader req "authorization" with
       | some v =>
           if v.startsWith "Bearer " then
             let tok := Http.trimWs (String.ofList (v.toList.drop 7))
             match OAuthMcp.verifyAccess st.oauth now tok with
-            | some f => f.cap
-            | none => Cap.bot
-          else if st.publicMode then Cap.mcpObserve else Cap.bot
-      | none => if st.publicMode then Cap.mcpObserve else Cap.bot
+            | some f => (f.cap, some f.userId)
+            | none => (Cap.bot, none)
+          else if st.publicMode then (Cap.mcpObserve, none) else (Cap.bot, none)
+      | none => if st.publicMode then (Cap.mcpObserve, none) else (Cap.bot, none)
     match Json.parse req.body with
     | none => pure (Http.jsonResponse 200 OAuthMcp.toolsListJson)
     | some j =>
@@ -41,7 +41,10 @@ def handleLiveMcp (st : ServerRoutes.FullState) (procEnv : LiveMcp.ProcEnv)
           if !OAuthMcp.mcpToolAllowed held tool then
             pure (ServerRoutes.errJson 403 "insufficient_scope")
           else if tool = "machines_list" then
-            pure (Http.jsonResponse 200 (OAuthMcp.devicesJson st.domain.devices onlineIds))
+            let visible := match callerUid with
+              | some uid => Domain.devicesForUser st.domain uid
+              | none => st.domain.devices
+            pure (Http.jsonResponse 200 (OAuthMcp.devicesJson visible onlineIds))
           else if tool = "process_run" then
             let dev := (Json.getStr args "deviceId").getD "local"
             let argv := Json.getStrs args "argv"
@@ -149,8 +152,14 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
               | none =>
                   let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 401 "unauthorized"))
                   let _ ← RealFFI.fdClose fd
-              | some _ =>
-                  match TerminalGate.openGate devId (← LiveBridge.presenceOf hub devId) with
+              | some (uid, _) =>
+                  let allowed := match Domain.findDevice st.domain devId with
+                    | some d => (Domain.devicesForUser st.domain uid).any fun x => decide (x.id = d.id)
+                    | none => false
+                  if !allowed then
+                    let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 403 "forbidden"))
+                    let _ ← RealFFI.fdClose fd
+                  else match TerminalGate.openGate devId (← LiveBridge.presenceOf hub devId) with
                   | .rejectedOffline =>
                       let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 409 "device_offline"))
                       let _ ← RealFFI.fdClose fd
@@ -163,11 +172,14 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
                           let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 400 "websocket_upgrade_required"))
                           let _ ← RealFFI.fdClose fd
           | .nodeConnect devId =>
-              match Domain.findDevice st.domain devId with
-              | none =>
+              match Domain.checkHeartbeat st.domain devId with
+              | .revoked410 _ =>
+                  let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 410 "revoked"))
+                  let _ ← RealFFI.fdClose fd
+              | .unknown404 =>
                   let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 404 "unknown_device"))
                   let _ ← RealFFI.fdClose fd
-              | some _ =>
+              | .ok _ =>
                   match WsRelay.upgradeResponse req with
                   | some upg =>
                       if ← RealFFI.socketWrite fd upg then LiveBridge.handleNodeConnect hub devId fd
@@ -211,8 +223,9 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
                 let _ ← RealFFI.fdClose fd
           | _ =>
               let onIds ← LiveBridge.onlineIds hub
-              let (st', resp) := ServerRoutes.dispatch st authPol oauthPol now freshHex chal req cols rows onIds
-              ref.set st'
+              let (st', resp) ← ref.modifyGet fun cur =>
+                let (nxt, r) := ServerRoutes.dispatch cur authPol oauthPol now freshHex chal req cols rows onIds
+                ((nxt, r), nxt)
               if req.method ≠ .GET && req.method ≠ .OPTIONS then
                 let _ ← ServerStore.saveState dataDir st'
               let _ ← RealFFI.socketWrite fd (Http.serialize resp)
@@ -236,12 +249,14 @@ def serve (port maxReqBytes cols rows : Nat) (dataDir nodeName : String) (public
       pure 1
   | some lfd => do
       try IO.FS.createDirAll dataDir catch _ => pure ()
+      let assetsDir := dataDir ++ "/assets"
+      try IO.FS.createDirAll assetsDir catch _ => pure ()
       let init ← ServerStore.loadState dataDir (ServerRoutes.FullState.init nodeName publicMode)
       let ref ← IO.mkRef init
       let hub ← LiveBridge.Hub.init
       let regRef ← IO.mkRef Replay.Registry.empty
       let procsRef ← IO.mkRef ([] : List LiveMcp.LiveProc)
-      let procEnv : LiveMcp.ProcEnv := ⟨dataDir, dataDir, journalLimit, hLim, 65536, regRef, procsRef⟩
+      let procEnv : LiveMcp.ProcEnv := ⟨dataDir, assetsDir, journalLimit, hLim, 65536, regRef, procsRef⟩
       IO.println s!"rc-lean listening on :{port} (node={nodeName}, public={publicMode}, data={dataDir})"
       acceptLoop dataDir ref hub procEnv authPol oauthPol maxReqBytes cols rows lfd
 

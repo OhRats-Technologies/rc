@@ -45,10 +45,13 @@ def loadSession : IO (Option (String × String)) := do
     | none => pure none
   catch _ => pure none
 
+def stripTrailingSlash (s : String) : String :=
+  if s.endsWith "/" then (s.dropEnd 1).toString else s
+
 def runLogin (urlOpt : Option String) : IO UInt32 := do
   let envUrl := (← IO.getEnv "RC_URL").getD ""
-  let base := match urlOpt with
-    | some u => u | none => if envUrl.isEmpty then defaultUrl else envUrl
+  let base := stripTrailingSlash (match urlOpt with
+    | some u => u | none => if envUrl.isEmpty then defaultUrl else envUrl)
   match ← curlJson "POST" (base ++ "/api/v1/auth/qr/start") "{}" with
   | .error e => do IO.eprintln s!"rc login: {e}"; pure 1
   | .ok raw =>
@@ -122,8 +125,8 @@ def detectPlatform : IO String := do
 
 def runEnroll (urlOpt nameOpt : Option String) (fallbackHost : String) : IO UInt32 := do
   let envUrl := (← IO.getEnv "RC_URL").getD ""
-  let base := match urlOpt with
-    | some u => u | none => if envUrl.isEmpty then defaultUrl else envUrl
+  let base := stripTrailingSlash (match urlOpt with
+    | some u => u | none => if envUrl.isEmpty then defaultUrl else envUrl)
   let name := nameOpt.getD fallbackHost
   let plat ← detectPlatform
   let pub ← FFI.freshBytes 32
@@ -152,13 +155,15 @@ def runEnroll (urlOpt nameOpt : Option String) (fallbackHost : String) : IO UInt
                         let j := (Json.parse resp).getD (.obj [])
                         let devId := (Json.getStr j "deviceId").getD ""
                         let wsId := (Json.getStr j "workspaceId").getD ""
-                        let dir ← configDir
-                        ensureDir dir
-                        let doc := Json.stringify (.obj [("url", .str base), ("deviceId", .str devId), ("workspaceId", .str wsId), ("name", .str name)])
-                        IO.FS.writeFile (dir ++ "/enrollment.json") doc
-                        let _ ← IO.Process.output { cmd := "chmod", args := #["600", dir ++ "/enrollment.json"] }
-                        IO.println s!"Enrolled {name} ({devId}). Run `rc service install` to keep it online."
-                        pure 0
+                        if devId.isEmpty then do IO.eprintln "rc enroll: missing deviceId"; pure 1
+                        else
+                          let dir ← configDir
+                          ensureDir dir
+                          let doc := Json.stringify (.obj [("url", .str base), ("deviceId", .str devId), ("workspaceId", .str wsId), ("name", .str name)])
+                          IO.FS.writeFile (dir ++ "/enrollment.json") doc
+                          let _ ← IO.Process.output { cmd := "chmod", args := #["600", dir ++ "/enrollment.json"] }
+                          IO.println s!"Enrolled {name} ({devId}). Run `rc service install` (or `rc run`) to connect."
+                          pure 0
                     | some "expired" => do IO.eprintln "rc enroll: expired"; pure 1
                     | _ => poll k
                 | .error _ => poll k
@@ -174,14 +179,22 @@ def runService (action : String) : IO UInt32 := do
     match action with
     | "install" =>
         ensureDir plistDir
+        let logDir := home ++ "/Library/Logs"
+        ensureDir logDir
+        let logPath := logDir ++ "/rc.log"
+        let pathEnv := (← IO.getEnv "PATH").getD "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         let xml := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" ++
           "<plist version=\"1.0\"><dict><key>Label</key><string>party.ohrats.rc</string>" ++
           s!"<key>ProgramArguments</key><array><string>{exe}</string><string>run</string></array>" ++
-          "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n"
+          s!"<key>EnvironmentVariables</key><dict><key>PATH</key><string>{pathEnv}</string></dict>" ++
+          s!"<key>StandardOutPath</key><string>{logPath}</string>" ++
+          s!"<key>StandardErrorPath</key><string>{logPath}</string>" ++
+          "<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict></dict></plist>\n"
+        let _ ← IO.Process.output { cmd := "launchctl", args := #["unload", plist] }
         IO.FS.writeFile plist xml
-        let _ ← IO.Process.output { cmd := "launchctl", args := #["load", "-w", plist] }
-        IO.println s!"Installed and started launchd agent: {plist}"
-        pure 0
+        let r ← IO.Process.output { cmd := "launchctl", args := #["load", "-w", plist] }
+        if r.exitCode != 0 then do IO.eprintln s!"rc service: launchctl failed: {r.stderr}"; pure 1
+        else do IO.println s!"Installed and started launchd agent: {plist}"; pure 0
     | "start" => let _ ← IO.Process.output { cmd := "launchctl", args := #["load", "-w", plist] }; IO.println "Started"; pure 0
     | "stop" => let _ ← IO.Process.output { cmd := "launchctl", args := #["unload", plist] }; IO.println "Stopped"; pure 0
     | "uninstall" =>
@@ -199,7 +212,7 @@ def runService (action : String) : IO UInt32 := do
     match action with
     | "install" =>
         ensureDir unitDir
-        let txt := s!"[Unit]\nDescription=RC Node\n[Service]\nExecStart={exe} run\nRestart=always\n[Install]\nWantedBy=default.target\n"
+        let txt := s!"[Unit]\nDescription=RC Node\n[Service]\nExecStart=\"{exe}\" run\nRestart=on-failure\nRestartSec=3\n[Install]\nWantedBy=default.target\n"
         IO.FS.writeFile unit txt
         let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "daemon-reload"] }
         let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "enable", "--now", "rc.service"] }

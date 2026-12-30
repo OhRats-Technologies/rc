@@ -236,12 +236,14 @@ try:
     assert req("POST", "/oauth/token", {"grant_type": "refresh_token", "refresh_token": rt1})[0] == 400
     assert req("POST", "/mcp", {"method": "tools/call", "params": {"name": "process_run", "arguments": {"deviceId": "local", "argv": ["/bin/echo", "no"]}}}, headers=auth_h)[0] == 403
     # Live image_view (PNG magic -> MCP content: [{type:"image", mimeType:"image/png"}])
-    with open(os.path.join(DATA_DIR, "sample.png"), "wb") as f:
+    os.makedirs(os.path.join(DATA_DIR, "assets"), exist_ok=True)
+    with open(os.path.join(DATA_DIR, "assets", "sample.png"), "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\nDATA")
     st, _, body = req("POST", "/mcp", {"method": "tools/call", "params": {"name": "image_view", "arguments": {"path": "sample.png"}}})
     img_res = json.loads(body)["result"]
     assert st == 200 and img_res["bytes"] == 12 and img_res["mimeType"] == "image/png" and img_res["content"][0]["type"] == "image"
     assert req("POST", "/mcp", {"method": "tools/call", "params": {"name": "image_view", "arguments": {"path": "../etc/passwd"}}})[0] == 404
+    assert req("POST", "/mcp", {"method": "tools/call", "params": {"name": "image_view", "arguments": {"path": "rc-state.json"}}})[0] == 404
     print("Journey 3 (OAuth PKCE + Refresh Reuse Revoke + Live MCP run/input/status/cancel/image): OK")
 
     # --- Journey 4: Durable Persistence Across Server Restart ---

@@ -172,9 +172,11 @@ def queryParam (req : Request) (key : String) : Option String :=
   | _ => none
 
 def statusReason : Nat → String
-  | 200 => "OK" | 201 => "Created" | 400 => "Bad Request" | 401 => "Unauthorized"
-  | 403 => "Forbidden" | 404 => "Not Found" | 405 => "Method Not Allowed"
-  | 410 => "Gone" | _ => "Error"
+  | 101 => "Switching Protocols" | 200 => "OK" | 201 => "Created"
+  | 301 => "Moved Permanently" | 302 => "Found"
+  | 400 => "Bad Request" | 401 => "Unauthorized" | 403 => "Forbidden"
+  | 404 => "Not Found" | 405 => "Method Not Allowed"
+  | 409 => "Conflict" | 410 => "Gone" | _ => "Error"
 
 def trimWs (s : String) : String :=
   let l := s.toList.dropWhile (fun c => c == ' ' || c == '\t' || c == '\r')

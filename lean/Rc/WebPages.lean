@@ -40,7 +40,7 @@ def isOnline : TerminalGate.DevicePresence → Bool
   | .online _ => true | .offline => false
 
 def renderDeviceTermAction (d : Domain.Device) : TerminalGate.DevicePresence → String
-  | .offline => "<button class=\"or-button ghost\" disabled title=\"Device is offline\">Offline</button>"
+  | .offline => ""
   | .online _ => "<button class=\"or-button\" id=\"openTermBtn\" data-dev=\"" ++ htmlEsc d.id ++ "\">Terminal</button>"
 
 def wsNameOf (ws : List Domain.Workspace) (id : String) : String :=
@@ -142,7 +142,7 @@ def renderBody : PageState → String
         "<button class=\"or-button danger\" id=\"delDevBtn\" data-dev=\"" ++ htmlEsc d.id ++ "\">Delete</button></div></div>" ++
         "<div id=\"termMount\"></div>" ++
         "<div class=\"section\"><h2>Identity</h2><p class=\"mono\">ID: " ++ htmlEsc d.id ++ " &nbsp;·&nbsp; Platform: " ++ htmlEsc d.platform ++ "</p></div>" ++
-        "<div class=\"section\"><h2>Connect from CLI</h2><pre class=\"code-box\">curl -fsSL https://github.com/OhRats-Technologies/rc/releases/latest/download/install.sh | sh\nrc enroll --url " ++ htmlEsc origin ++ " --name " ++ htmlEsc d.name ++ "</pre></div>"
+        "<div class=\"section\"><h2>Connect from CLI</h2><pre class=\"code-box\">curl -fsSL https://github.com/OhRats-Technologies/rc/releases/latest/download/install.sh | sh\nrc enroll --url " ++ htmlEsc origin ++ " --name " ++ htmlEsc d.name ++ "\nrc service install</pre></div>"
       renderShell u ws ds "devices" d.id body
   | .access u ws ds w mems =>
       let rows := mems.foldl (fun a (uid, dn, role) =>
@@ -194,7 +194,6 @@ def renderDocument (ps : PageState) : String :=
 
 /-- Offline devices can NEVER render an active Terminal button in server-rendered HTML. -/
 theorem offline_page_no_terminal_btn (d : Domain.Device) :
-    renderDeviceTermAction d .offline =
-      "<button class=\"or-button ghost\" disabled title=\"Device is offline\">Offline</button>" := rfl
+    renderDeviceTermAction d .offline = "" := rfl
 
 end Rc.WebPages

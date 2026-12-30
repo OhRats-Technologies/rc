@@ -72,6 +72,7 @@ def parseArgs : List String → Except ParseError Command
   | ["enroll", "--url", url] => .ok (.enroll (some url) none)
   | ["enroll", "--name", nm] => .ok (.enroll none (some nm))
   | ["enroll", "--url", url, "--name", nm] => .ok (.enroll (some url) (some nm))
+  | ["enroll", "--name", nm, "--url", url] => .ok (.enroll (some url) (some nm))
   | ["service", act] =>
       if act == "install" || act == "start" || act == "stop" || act == "status" || act == "uninstall" then
         .ok (.service act)

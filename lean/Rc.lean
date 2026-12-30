@@ -31,6 +31,7 @@ import Rc.Cli
 import Rc.HttpClient
 import Rc.Upgrade
 import Rc.NodeClient
+import Rc.NodeAgent
 import Rc.Exec
 import Rc.ServerWebCss
 import Rc.ServerWebHtml
