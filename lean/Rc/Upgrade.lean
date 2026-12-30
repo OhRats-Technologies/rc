@@ -14,7 +14,7 @@ code-signature vnodes are never invalidated in-place).
 -/
 namespace Rc.Upgrade
 
-def currentVersion : String := "0.23.1"
+def currentVersion : String := "0.23.2"
 def defaultRepo : String := "OhRats-Technologies/rc"
 
 def detectAsset : IO (Option String) := do
@@ -110,6 +110,16 @@ def runUpgrade (checkOnly : Bool) : IO UInt32 := do
                           let ok ← RealFFI.renameAtomic tmpPath exePath.toString
                           if ok then do
                             IO.println s!"updated rc: v{currentVersion} -> {tag}"
+                            let os := (← IO.Process.output { cmd := "uname", args := #["-s"] }).stdout.trimAscii.toString
+                            let home := (← IO.getEnv "HOME").getD "."
+                            if os == "Darwin" then
+                              let plist := home ++ "/Library/LaunchAgents/party.ohrats.rc.plist"
+                              if (← IO.Process.output { cmd := "test", args := #["-f", plist] }).exitCode == 0 then
+                                let _ ← IO.Process.output { cmd := "launchctl", args := #["unload", plist] }
+                                let _ ← IO.Process.output { cmd := "launchctl", args := #["load", "-w", plist] }
+                                IO.println "restarted background service"
+                            else
+                              let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "try-restart", "rc.service"] }
                             pure 0
                           else do
                             IO.eprintln s!"rc upgrade: failed to replace {exePath}"

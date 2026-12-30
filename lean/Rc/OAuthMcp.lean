@@ -136,14 +136,17 @@ def mcpToolAllowed (held : Cap) (tool : String) : Bool :=
   | some req => Cap.leB req held
   | none => false
 
+def initResponseJson : String :=
+  "{\"jsonrpc\":\"2.0\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"rc\",\"version\":\"0.23.2\"}}}"
+
 def toolsListJson : String :=
   "{\"jsonrpc\":\"2.0\",\"result\":{\"tools\":[" ++
-  "{\"name\":\"machines_list\"}," ++
-  "{\"name\":\"process_run\"}," ++
-  "{\"name\":\"process_status\"}," ++
-  "{\"name\":\"process_input\"}," ++
-  "{\"name\":\"process_cancel\"}," ++
-  "{\"name\":\"image_view\"}]}}"
+  "{\"name\":\"machines_list\",\"description\":\"List enrolled computers and live online status\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}," ++
+  "{\"name\":\"process_run\",\"description\":\"Start an exact-argv process on a connected device\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"deviceId\",\"argv\"],\"properties\":{\"deviceId\":{\"type\":\"string\"},\"argv\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"cwd\":{\"type\":\"string\"},\"wait_ms\":{\"type\":\"integer\"},\"idempotency_key\":{\"type\":\"string\"}}}}," ++
+  "{\"name\":\"process_status\",\"description\":\"Read bounded cursor output journal\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"},\"cursor\":{\"type\":\"integer\"},\"maxBytes\":{\"type\":\"integer\"}}}}," ++
+  "{\"name\":\"process_input\",\"description\":\"Write exact bytes or EOF to process stdin\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"},\"data\":{\"type\":\"string\"},\"eof\":{\"type\":\"boolean\"}}}}," ++
+  "{\"name\":\"process_cancel\",\"description\":\"Send INT, TERM, or KILL to a process\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"},\"signal\":{\"type\":\"string\"}}}}," ++
+  "{\"name\":\"image_view\",\"description\":\"View an image asset\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"path\"],\"properties\":{\"path\":{\"type\":\"string\"}}}}]}}"
 
 def devicesJson (ds : List Domain.Device) (onlineIds : List String := []) : String :=
   let items := ds.map fun d =>

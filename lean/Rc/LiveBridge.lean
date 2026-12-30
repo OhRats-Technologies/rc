@@ -8,7 +8,7 @@ import Rc.ServerRoutes
 import Rc.TerminalGate
 
 /-!
-# Rc.LiveBridge: Concurrent SSE `/api/v1/events`, Node WebSocket transport, and Interactive PTY Terminal Bridge
+# Rc.LiveBridge: Concurrent SSE `/api/v1/events`, Node WebSocket transport, PTY Terminal & Remote Exec RPC
 -/
 namespace Rc.LiveBridge
 
@@ -16,9 +16,10 @@ structure Hub where
   sseClients : IO.Ref (List UInt32)
   nodeConns : IO.Ref (List (String × UInt32))
   termClients : IO.Ref (List (String × UInt32))
+  rpcWaiters : IO.Ref (List (String × IO.Ref (Option String)))
 
 def Hub.init : IO Hub := do
-  pure ⟨← IO.mkRef [], ← IO.mkRef [], ← IO.mkRef []⟩
+  pure ⟨← IO.mkRef [], ← IO.mkRef [], ← IO.mkRef [], ← IO.mkRef []⟩
 
 def broadcastSse (hub : Hub) (eventType jsonPayload : String) : IO Unit := do
   let msg := (s!"event: {eventType}\ndata: {jsonPayload}\n\n").toUTF8
@@ -50,6 +51,18 @@ def serveSse (hub : Hub) (fd : UInt32) : IO Unit := do
 def sendWsText (fd : UInt32) (txt : String) : IO Bool :=
   RealFFI.socketWrite fd (WsRelay.encodeFrame .text txt.toUTF8)
 
+def tryDeliverRpc (hub : Hub) (payload : ByteArray) : IO Bool := do
+  match String.fromUTF8? payload >>= Json.parse with
+  | some j =>
+      if (Json.getStr j "type") == some "exec.result" then
+        if let some rid := Json.getStr j "reqId" then
+          let ws ← hub.rpcWaiters.get
+          if let some (_, ref) := ws.find? fun p => p.1 == rid then
+            ref.set (some ((String.fromUTF8? payload).getD ""))
+          return true
+      pure false
+  | none => pure false
+
 partial def dispatchNodeFrames (hub : Hub) (devId : String) (fd : UInt32) (bs : ByteArray) : IO (Bool × ByteArray) := do
   match WsRelay.decodeFrame bs with
   | none => pure (true, bs)
@@ -63,9 +76,10 @@ partial def dispatchNodeFrames (hub : Hub) (devId : String) (fd : UInt32) (bs : 
           dispatchNodeFrames hub devId fd rem
       | .pong => dispatchNodeFrames hub devId fd rem
       | _ =>
-          let frame := WsRelay.encodeFrame .text f.payload
-          for (tid, cfd) in ← hub.termClients.get do
-            if tid == devId then let _ ← RealFFI.socketWrite cfd frame
+          if !(← tryDeliverRpc hub f.payload) then
+            let frame := WsRelay.encodeFrame .text f.payload
+            for (tid, cfd) in ← hub.termClients.get do
+              if tid == devId then let _ ← RealFFI.socketWrite cfd frame
           dispatchNodeFrames hub devId fd rem
 
 partial def nodeLoop (hub : Hub) (devId : String) (fd : UInt32) (buf : ByteArray := ByteArray.empty) : IO Unit := do
@@ -138,5 +152,29 @@ def handleTerminalWs (hub : Hub) (node : TerminalGate.ConnectedNode) (fd : UInt3
   try termLoop fd node.nodeFd ByteArray.empty finally
     hub.termClients.modify (·.filter fun p => p.2 != fd)
     let _ ← sendWsText node.nodeFd "{\"type\":\"term.close\"}"
+
+/-- Execute exact `argv` on a proof-carrying online `ConnectedNode` via WS RPC. -/
+def callNodeExec (hub : Hub) (node : TerminalGate.ConnectedNode) (reqId : String)
+    (argv : List String) (cwd : String) (timeoutMs : Nat := 15000) : IO (Option String) := do
+  let resRef ← IO.mkRef (none : Option String)
+  hub.rpcWaiters.modify ((reqId, resRef) :: ·)
+  let req := Json.stringify (.obj [
+    ("type", .str "exec.run"), ("reqId", .str reqId),
+    ("argv", .arr (argv.map Json.Value.str)), ("cwd", .str cwd)])
+  let ok ← sendWsText node.nodeFd req
+  if !ok then
+    hub.rpcWaiters.modify (·.filter fun p => p.1 != reqId)
+    return none
+  let steps := max 1 (timeoutMs / 25)
+  let rec wait (n : Nat) : IO (Option String) := do
+    match ← resRef.get with
+    | some r => pure (some r)
+    | none =>
+        match n with
+        | 0 => pure none
+        | k + 1 => IO.sleep 25; wait k
+  let out ← wait steps
+  hub.rpcWaiters.modify (·.filter fun p => p.1 != reqId)
+  pure out
 
 end Rc.LiveBridge

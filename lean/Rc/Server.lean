@@ -8,89 +8,12 @@ import Rc.ServerStore
 import Rc.LiveMcp
 import Rc.WsRelay
 import Rc.LiveBridge
+import Rc.ServerMcp
 
 /-!
 # Rc.Server: Durable IO server with live MCP execution & RFC 6455 WebSocket relay
 -/
 namespace Rc.Server
-
-def handleLiveMcp (st : ServerRoutes.FullState) (procEnv : LiveMcp.ProcEnv)
-    (onlineIds : List String) (now : WallMs) (req : Http.Request) : IO Http.Response := do
-  if req.method ≠ .POST then pure (ServerRoutes.errJson 405 "method_not_allowed")
-  else
-    let (held, callerUid) : Cap × Option String :=
-      match Http.getHeader req "authorization" with
-      | some v =>
-          if v.startsWith "Bearer " then
-            let tok := Http.trimWs (String.ofList (v.toList.drop 7))
-            match OAuthMcp.verifyAccess st.oauth now tok with
-            | some f => (f.cap, some f.userId)
-            | none => (Cap.bot, none)
-          else if st.publicMode then (Cap.mcpObserve, none) else (Cap.bot, none)
-      | none => if st.publicMode then (Cap.mcpObserve, none) else (Cap.bot, none)
-    match Json.parse req.body with
-    | none => pure (Http.jsonResponse 200 OAuthMcp.toolsListJson)
-    | some j =>
-        let meth := (Json.getStr j "method").getD "tools/list"
-        if meth = "tools/list" || meth = "initialize" then
-          pure (Http.jsonResponse 200 OAuthMcp.toolsListJson)
-        else if meth = "tools/call" then
-          let params := (Json.lookup j "params").getD (.obj [])
-          let tool := (Json.getStr params "name").getD ""
-          let args := (Json.lookup params "arguments").getD (.obj [])
-          if !OAuthMcp.mcpToolAllowed held tool then
-            pure (ServerRoutes.errJson 403 "insufficient_scope")
-          else if tool = "machines_list" then
-            let visible := match callerUid with
-              | some uid => Domain.devicesForUser st.domain uid
-              | none => st.domain.devices
-            pure (Http.jsonResponse 200 (OAuthMcp.devicesJson visible onlineIds))
-          else if tool = "process_run" then
-            let dev := (Json.getStr args "deviceId").getD "local"
-            let argv := Json.getStrs args "argv"
-            let cwd := (Json.getStr args "cwd").getD ""
-            let idem := Json.getStr args "idempotency_key"
-            let waitMs := (Json.getNat args "wait_ms").getD 0
-            match ← LiveMcp.runProcess procEnv dev argv cwd idem with
-            | .error e => pure (ServerRoutes.errJson 400 e)
-            | .ok lp =>
-                if waitMs > 0 then
-                  LiveMcp.waitForProc procEnv lp.id waitMs
-                  match ← LiveMcp.readStatusJson procEnv lp.id 0 65536 with
-                  | some body => pure (Http.jsonResponse 200 body)
-                  | none => pure (ServerRoutes.errJson 500 "process_vanished")
-                else
-                  let body := Json.stringify (.obj [
-                    ("jsonrpc", .str "2.0"),
-                    ("result", .obj [("id", .str lp.id), ("pid", .num lp.handle.pid.toNat), ("state", .str "running")])])
-                  pure (Http.jsonResponse 200 body)
-          else if tool = "process_status" then
-            let id := (Json.getStr args "id").getD ""
-            let cur := (Json.getNat args "cursor").getD 0
-            let maxB := (Json.getNat args "maxBytes").getD 65536
-            match ← LiveMcp.readStatusJson procEnv id cur maxB with
-            | none => pure (ServerRoutes.errJson 404 "unknown_process")
-            | some body => pure (Http.jsonResponse 200 body)
-          else if tool = "process_input" then
-            let id := (Json.getStr args "id").getD ""
-            let data := (Json.getStr args "data").getD ""
-            let eof := (Json.getBool args "eof").getD false
-            match ← LiveMcp.writeInput procEnv id data eof with
-            | .error e => pure (ServerRoutes.errJson 400 e)
-            | .ok _ => pure (Http.jsonResponse 200 "{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true}}")
-          else if tool = "process_cancel" then
-            let id := (Json.getStr args "id").getD ""
-            let sig := (Json.getStr args "signal").getD "TERM"
-            match ← LiveMcp.cancelProc procEnv id sig with
-            | .error e => pure (ServerRoutes.errJson 400 e)
-            | .ok _ => pure (Http.jsonResponse 200 "{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true}}")
-          else if tool = "image_view" then
-            let path := (Json.getStr args "path").getD ""
-            match ← LiveMcp.viewImage procEnv path with
-            | .error e => pure (ServerRoutes.errJson 404 e)
-            | .ok body => pure (Http.jsonResponse 200 body)
-          else pure (ServerRoutes.errJson 400 "unknown_tool")
-        else pure (ServerRoutes.errJson 400 "unknown_mcp_method")
 
 def parseContentLength (headersPart : String) : Nat :=
   (headersPart.splitOn "\r\n").foldl (fun acc line =>
@@ -173,14 +96,21 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
                           let _ ← RealFFI.fdClose fd
           | .nodeConnect devId =>
               match Domain.checkHeartbeat st.domain devId with
-              | .revoked410 _ =>
-                  let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 410 "revoked"))
-                  let _ ← RealFFI.fdClose fd
+              | .revoked410 t =>
+                  if !ServerMcp.verifyNodePop t.pubkeyEd25519 devId now req then
+                    let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 401 "invalid_node_signature"))
+                    let _ ← RealFFI.fdClose fd
+                  else
+                    let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 410 "revoked"))
+                    let _ ← RealFFI.fdClose fd
               | .unknown404 =>
                   let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 404 "unknown_device"))
                   let _ ← RealFFI.fdClose fd
-              | .ok _ =>
-                  match WsRelay.upgradeResponse req with
+              | .ok d =>
+                  if !ServerMcp.verifyNodePop d.pubkeyEd25519 devId now req then
+                    let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 401 "invalid_node_signature"))
+                    let _ ← RealFFI.fdClose fd
+                  else match WsRelay.upgradeResponse req with
                   | some upg =>
                       if ← RealFFI.socketWrite fd upg then LiveBridge.handleNodeConnect hub devId fd
                       let _ ← RealFFI.fdClose fd
@@ -198,7 +128,7 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
                   let _ ← RealFFI.fdClose fd
           | .mcp =>
               let onIds ← LiveBridge.onlineIds hub
-              let resp ← handleLiveMcp st procEnv onIds now req
+              let resp ← ServerMcp.handleLiveMcp st hub procEnv onIds now freshHex req
               let _ ← RealFFI.socketWrite fd (Http.serialize resp)
               let _ ← RealFFI.fdClose fd
           | .apiProcesses dev =>
@@ -207,9 +137,21 @@ def handleConn (dataDir : String) (ref : IO.Ref ServerRoutes.FullState)
                 | none =>
                     let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 401 "unauthorized"))
                     let _ ← RealFFI.fdClose fd
-                | some _ =>
+                | some (uid, _) =>
                     let argv := (Json.parse req.body).map (fun j => Json.getStrs j "argv") |>.getD []
-                    let resp ← match ← LiveMcp.runProcess procEnv dev argv "" with
+                    let cwd := (Json.parse req.body >>= fun j => Json.getStr j "cwd").getD ""
+                    let resp ← if dev != "local" then
+                      let allowed := match Domain.findDevice st.domain dev with
+                        | some d => (Domain.devicesForUser st.domain uid).any fun x => decide (x.id = d.id)
+                        | none => false
+                      if !allowed then pure (ServerRoutes.errJson 403 "forbidden")
+                      else match TerminalGate.openGate dev (← LiveBridge.presenceOf hub dev) with
+                      | .rejectedOffline => pure (ServerRoutes.errJson 409 "device_offline")
+                      | .attached node =>
+                          match ← LiveBridge.callNodeExec hub node freshHex argv cwd 15000 with
+                          | none => pure (ServerRoutes.errJson 504 "node_exec_timeout")
+                          | some raw => pure (Http.jsonResponse 200 raw)
+                    else match ← LiveMcp.runProcess procEnv dev argv cwd with
                       | .error e => pure (ServerRoutes.errJson 400 e)
                       | .ok lp => pure (Http.jsonResponse 201 (Json.stringify (.obj [
                           ("id", .str lp.id), ("pid", .num lp.handle.pid.toNat)])))

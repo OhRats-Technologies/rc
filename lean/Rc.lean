@@ -44,4 +44,5 @@ import Rc.ServerRoutes
 import Rc.ServerStore
 import Rc.TerminalGate
 import Rc.LiveBridge
+import Rc.ServerMcp
 import Rc.Server

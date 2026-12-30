@@ -19,7 +19,7 @@ environment variables) and are passed explicitly into the parametric formal core
 -/
 namespace RcMain
 
-def versionText : String := "rc-lean 0.23.1 (lean/native-runtime)"
+def versionText : String := "rc-lean 0.23.2 (lean/native-runtime)"
 
 def helpText : String :=
   "rc - remote device control plane\n\n" ++
@@ -137,6 +137,7 @@ def dispatch : Rc.Cli.Command → IO UInt32
         ⟨⟨cerTtl⟩, ⟨accessTtl⟩, ⟨refreshTtl⟩, resUrl⟩
       Rc.Server.serve port maxReq cols rows dataDir nodeName publicMode authPol oauthPol lim (Nat.le_max_left 1 journalLim)
   | .execRun device argv => do
+      if let some rc ← Rc.NodeClient.runRemoteExec device argv then return rc
       let stateDir ← resolveStateDir none
       ensureDir stateDir
       let readChunk ← envNat "RC_READ_CHUNK" 65536

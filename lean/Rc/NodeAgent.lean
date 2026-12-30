@@ -8,12 +8,12 @@ import Rc.WsRelay
 import Rc.NodeClient
 
 /-!
-# Rc.NodeAgent: Outbound TLS/WebSocket Node agent (`rc run` / background service)
+# Rc.NodeAgent: Outbound Ed25519-authenticated TLS/WS Node agent (`rc run`)
 
 Connects an enrolled computer to its control-plane server over RFC 6455
-WebSocket (`/api/v1/node/connect/:deviceId`), keeping the device online and
-bridging remote terminal sessions to a local OS PTY. Tears down active PTYs
-on disconnect and clears local enrollment on HTTP 410 revocation.
+WebSocket (`/api/v1/node/connect/:deviceId`) with Ed25519 proof-of-possession,
+bridges remote terminal sessions to a local PTY, executes exact-argv remote
+commands (`exec.run` → `exec.result`), and clears enrollment on HTTP 410.
 -/
 namespace Rc.NodeAgent
 
@@ -21,6 +21,20 @@ structure Enrollment where
   url : String
   deviceId : String
   name : String
+  privKeyHex : String
+
+def hexDecode (s : String) : Option ByteArray :=
+  let cs := s.toList
+  if cs.length % 2 != 0 then none
+  else
+    let rec go : List Char → List UInt8 → Option ByteArray
+      | [], acc => some acc.reverse.toByteArray
+      | a :: b :: rest, acc =>
+          match Json.hexDigitVal a, Json.hexDigitVal b with
+          | some x, some y => go rest ((x * 16 + y).toUInt8 :: acc)
+          | _, _ => none
+      | _, _ => none
+    go cs []
 
 def loadEnrollment : IO (Option Enrollment) := do
   let p := (← NodeClient.configDir) ++ "/enrollment.json"
@@ -31,7 +45,7 @@ def loadEnrollment : IO (Option Enrollment) := do
         match Json.getStr j "url", Json.getStr j "deviceId" with
         | some u, some id =>
             if u.isEmpty || id.isEmpty then pure none
-            else pure (some ⟨u, id, (Json.getStr j "name").getD id⟩)
+            else pure (some ⟨u, id, (Json.getStr j "name").getD id, (Json.getStr j "key").getD ""⟩)
         | _, _ => pure none
     | none => pure none
   catch _ => pure none
@@ -58,6 +72,22 @@ def readHttpHeader (h : UInt32) : IO (Option (String × ByteArray)) := do
             | _ => pure none
   go ByteArray.empty 32
 
+def popHeaders (e : Enrollment) : IO String := do
+  match hexDecode e.privKeyHex with
+  | some seed =>
+      if seed.size == 32 then
+        let ts ← FFI.nowMs
+        let nonce := hexEncode (← FFI.freshBytes 16)
+        let path := s!"/api/v1/node/connect/{e.deviceId}"
+        let bodyHash := hexEncode (FFI.sha256 ByteArray.empty)
+        let msg := s!"GET\n{path}\n{ts}\n{nonce}\n{bodyHash}".toUTF8
+        match FFI.ed25519Sign seed msg with
+        | some sig =>
+            return s!"X-RC-Timestamp: {ts}\r\nX-RC-Nonce: {nonce}\r\nX-RC-Signature: {hexEncode sig}\r\n"
+        | none => return ""
+      else return ""
+  | none => return ""
+
 def connectWs (e : Enrollment) : IO (Except String (UInt32 × ByteArray)) := do
   match HttpClient.parseUrl e.url with
   | none => pure (.error s!"invalid URL: {e.url}")
@@ -67,14 +97,12 @@ def connectWs (e : Enrollment) : IO (Except String (UInt32 × ByteArray)) := do
       | some h =>
           let key := WebAuthn.encodeBase64Std (← FFI.freshBytes 16)
           let hostHdr := if (u.useTls && u.port == 443) || (!u.useTls && u.port == 80) then u.host else s!"{u.host}:{u.port}"
+          let authHdrs ← popHeaders e
           let req :=
             s!"GET /api/v1/node/connect/{e.deviceId} HTTP/1.1\r\n" ++
-            s!"Host: {hostHdr}\r\n" ++
-            "Upgrade: websocket\r\n" ++
-            "Connection: Upgrade\r\n" ++
-            s!"Sec-WebSocket-Key: {key}\r\n" ++
-            "Sec-WebSocket-Version: 13\r\n" ++
-            "User-Agent: rc-lean\r\n\r\n"
+            s!"Host: {hostHdr}\r\n" ++ authHdrs ++
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n" ++
+            s!"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: rc-lean\r\n\r\n"
           if !(← RealFFI.tlsWrite h req.toUTF8) then
             let _ ← RealFFI.tlsClose h
             return .error "handshake write failed"
@@ -93,15 +121,11 @@ def connectWs (e : Enrollment) : IO (Except String (UInt32 × ByteArray)) := do
                                Http.trimWs (String.intercalate ":" vs) == expected
                   | _ => false
                 if acceptOk then pure (.ok (h, rest))
-                else
-                  let _ ← RealFFI.tlsClose h
-                  pure (.error "invalid Sec-WebSocket-Accept")
+                else let _ ← RealFFI.tlsClose h; pure (.error "invalid Sec-WebSocket-Accept")
               else if (statusLine.splitOn " 410 ").length ≥ 2 then
-                let _ ← RealFFI.tlsClose h
-                pure (.error "revoked")
+                let _ ← RealFFI.tlsClose h; pure (.error "revoked")
               else
-                let _ ← RealFFI.tlsClose h
-                pure (.error s!"upgrade rejected: {statusLine}")
+                let _ ← RealFFI.tlsClose h; pure (.error s!"upgrade rejected: {statusLine}")
 
 structure ActivePty where
   pid : UInt32
@@ -118,65 +142,80 @@ def spawnShellPty : IO (Option ActivePty) := do
   | none => pure none
   | some pid =>
       match ← RealFFI.osPtyFd pid with
-      | none =>
-          let _ ← RealFFI.killGroup pid 9
-          let _ ← RealFFI.processWait pid
-          pure none
+      | none => let _ ← RealFFI.killGroup pid 9; let _ ← RealFFI.processWait pid; pure none
       | some fd => pure (some ⟨pid, fd⟩)
 
 def ensurePty (ptyRef : IO.Ref (Option ActivePty)) : IO (Option ActivePty) := do
   match ← ptyRef.get with
   | some p => pure (some p)
-  | none =>
-      let p? ← spawnShellPty
-      ptyRef.set p?
-      pure p?
+  | none => let p? ← spawnShellPty; ptyRef.set p?; pure p?
 
-def handleTextMsg (ptyRef : IO.Ref (Option ActivePty)) (txt : String) : IO Unit := do
+def runExactArgv (argv : List String) (cwd : String) : IO (Int × String) := do
+  if argv.isEmpty then return (-1, "")
+  match ← RealFFI.osSpawn argv.toArray cwd #[] with
+  | none => pure (-1, "spawn_failed")
+  | some pid =>
+      let mut out := ByteArray.empty
+      if let some fd ← RealFFI.osStdoutFd pid then
+        let rec drain (n : Nat) (acc : ByteArray) : IO ByteArray := do
+          match n with
+          | 0 => pure acc
+          | k + 1 =>
+              match ← RealFFI.pollFd fd 10000 with
+              | some true =>
+                  match ← RealFFI.socketRead fd 16384 with
+                  | some bs => if bs.size == 0 then pure acc else drain k (acc ++ bs)
+                  | none => pure acc
+              | _ => pure acc
+        out ← drain 256 ByteArray.empty
+      let code := (← RealFFI.processWait pid).map (fun c => (c.toInt : Int)) |>.getD (-1)
+      pure (code, (String.fromUTF8? out).getD "")
+
+def handleTextMsg (h : UInt32) (ptyRef : IO.Ref (Option ActivePty)) (txt : String) : IO Unit := do
   match Json.parse txt with
   | none => pure ()
   | some j =>
       match (Json.getStr j "type").getD "" with
-      | "term.open" =>
-          let _ ← ensurePty ptyRef
+      | "term.open" => let _ ← ensurePty ptyRef
       | "term.close" =>
-          if let some p ← ptyRef.get then
-            closePty p
-            ptyRef.set none
+          if let some p ← ptyRef.get then closePty p; ptyRef.set none
       | "input" =>
           let data := (Json.getStr j "data").getD ""
           if !data.isEmpty then
-            if let some p ← ensurePty ptyRef then
-              let _ ← RealFFI.socketWrite p.fd data.toUTF8
+            if let some p ← ensurePty ptyRef then let _ ← RealFFI.socketWrite p.fd data.toUTF8
       | "resize" =>
           if let some p ← ptyRef.get then
             let cols := (Json.getNat j "cols").getD 80
             let rows := (Json.getNat j "rows").getD 24
-            if cols > 0 && rows > 0 then
-              let _ ← RealFFI.ptyResize p.pid cols.toUInt32 rows.toUInt32
+            if cols > 0 && rows > 0 then let _ ← RealFFI.ptyResize p.pid cols.toUInt32 rows.toUInt32
+      | "exec.run" =>
+          let reqId := (Json.getStr j "reqId").getD ""
+          let argv := Json.getStrs j "argv"
+          let cwd := (Json.getStr j "cwd").getD ""
+          let (code, stdout) ← runExactArgv argv cwd
+          let resp := Json.stringify (.obj [
+            ("type", .str "exec.result"), ("reqId", .str reqId),
+            ("exitCode", .num code), ("stdout", .str stdout)])
+          let _ ← sendMasked h .text resp.toUTF8
       | _ => pure ()
 
-/-- Drain all complete WebSocket frames from `buf`. Returns `(keepAlive, remainingBuf)`. -/
 partial def drainFrames (h : UInt32) (ptyRef : IO.Ref (Option ActivePty))
     (buf : ByteArray) : IO (Bool × ByteArray) := do
   match WsRelay.decodeFrame buf with
   | none => pure (true, buf)
   | some (f, rem) =>
       match f.opcode with
-      | .close =>
-          let _ ← sendMasked h .close ByteArray.empty
-          pure (false, ByteArray.empty)
+      | .close => let _ ← sendMasked h .close ByteArray.empty; pure (false, ByteArray.empty)
       | .ping =>
           let ok ← sendMasked h .pong f.payload
           if !ok then pure (false, ByteArray.empty) else drainFrames h ptyRef rem
       | .pong => drainFrames h ptyRef rem
       | .text | .binary =>
-          handleTextMsg ptyRef ((String.fromUTF8? f.payload).getD "")
+          handleTextMsg h ptyRef ((String.fromUTF8? f.payload).getD "")
           drainFrames h ptyRef rem
       | _ => drainFrames h ptyRef rem
 
-partial def bridgeLoop (h : UInt32) (ptyRef : IO.Ref (Option ActivePty))
-    (buf : ByteArray) : IO Unit := do
+partial def bridgeLoop (h : UInt32) (ptyRef : IO.Ref (Option ActivePty)) (buf : ByteArray) : IO Unit := do
   let (alive, buf) ← drainFrames h ptyRef buf
   if !alive then return
   if let some p ← ptyRef.get then
@@ -184,11 +223,8 @@ partial def bridgeLoop (h : UInt32) (ptyRef : IO.Ref (Option ActivePty))
     | some true =>
         match ← RealFFI.socketRead p.fd 16384 with
         | some bs =>
-            if bs.size == 0 then
-              closePty p; ptyRef.set none
-            else
-              let ok ← sendMasked h .text bs
-              if !ok then return
+            if bs.size == 0 then closePty p; ptyRef.set none
+            else if !(← sendMasked h .text bs) then return
         | none => closePty p; ptyRef.set none
     | _ => pure ()
   let pollMs : UInt32 := if (← ptyRef.get).isSome then 20 else 250
@@ -198,9 +234,7 @@ partial def bridgeLoop (h : UInt32) (ptyRef : IO.Ref (Option ActivePty))
   | some true =>
       match ← RealFFI.tlsRead h 32768 with
       | none => return
-      | some bs =>
-          if bs.size == 0 then return
-          else bridgeLoop h ptyRef (buf ++ bs)
+      | some bs => if bs.size == 0 then return else bridgeLoop h ptyRef (buf ++ bs)
 
 partial def runLoop (e : Enrollment) : IO UInt32 := do
   IO.println s!"rc-node: connecting {e.name} ({e.deviceId}) to {e.url}"
@@ -211,8 +245,7 @@ partial def runLoop (e : Enrollment) : IO UInt32 := do
       pure 0
   | .error err =>
       IO.eprintln s!"rc-node: {err}; retrying in 3s"
-      IO.sleep 3000
-      runLoop e
+      IO.sleep 3000; runLoop e
   | .ok (h, leftover) =>
       IO.println s!"rc-node: online ({e.deviceId})"
       let ptyRef ← IO.mkRef (none : Option ActivePty)
@@ -220,7 +253,6 @@ partial def runLoop (e : Enrollment) : IO UInt32 := do
         if let some p ← ptyRef.get then closePty p
         let _ ← RealFFI.tlsClose h
       IO.eprintln "rc-node: disconnected; reconnecting in 3s"
-      IO.sleep 3000
-      runLoop e
+      IO.sleep 3000; runLoop e
 
 end Rc.NodeAgent

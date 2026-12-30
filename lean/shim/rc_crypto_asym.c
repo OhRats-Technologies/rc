@@ -86,6 +86,20 @@ lean_obj_res rc_ffi_ed25519_sign(lean_obj_arg seed32, lean_obj_arg msg) {
     return r;
 }
 
+lean_obj_res rc_ffi_ed25519_pub(lean_obj_arg seed32) {
+    if (rc_n(seed32) != 32) return rc_empty();
+    EVP_PKEY * pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL,
+                                                   rc_p(seed32), 32);
+    unsigned char pub[32];
+    size_t publen = sizeof pub;
+    int ok = pkey != NULL &&
+             EVP_PKEY_get_raw_public_key(pkey, pub, &publen) == 1 &&
+             publen == 32;
+    EVP_PKEY_free(pkey);
+    if (!ok) { ERR_clear_error(); return rc_empty(); }
+    return rc_bytes(pub, 32);
+}
+
 /* ---- ECDSA P-256 verify over a prehashed digest (DER signature) ---- */
 uint8_t rc_ffi_ecdsa_p256_verify(lean_obj_arg point, lean_obj_arg digest,
                                  lean_obj_arg sig) {

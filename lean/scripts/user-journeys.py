@@ -180,7 +180,7 @@ try:
     key_id = json.loads(body)["id"]
     ts = int(time.time() * 1000)
     nonce = "n-1"
-    pop_payload = encode_tagged("rc-api-pop-v1", [b"REQ", b"/api/v1/me", struct.pack(">Q", ts), nonce.encode(), hashlib.sha256(b"").digest()])
+    pop_payload = encode_tagged("rc-api-pop-v1", [b"GET", b"/api/v1/me", struct.pack(">Q", ts), nonce.encode(), hashlib.sha256(b"").digest()])
     pop_sig = ed25519_sign(ed_pem, pop_payload)
     assert req("GET", "/api/v1/me", headers={"X-RC-Key-Id": key_id, "X-RC-Timestamp": str(ts), "X-RC-Nonce": nonce, "X-RC-Signature": pop_sig.hex()})[0] == 200
     assert req("GET", "/api/v1/me", headers={"X-RC-Key-Id": key_id, "X-RC-Timestamp": str(ts), "X-RC-Nonce": nonce, "X-RC-Signature": ("00" * 64)})[0] == 401

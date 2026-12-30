@@ -20,7 +20,7 @@ live MCP tools, and the shared 2D cell-grid TUI + static browser viewer.
 -/
 namespace Rc.ServerRoutes
 
-def serverVersion : String := "rc-lean 0.23.1"
+def serverVersion : String := "rc-lean 0.23.2"
 
 structure FullState where
   nodeName : String
@@ -54,8 +54,8 @@ def resolveUser (pol : Auth.AuthPolicy) (st : FullState) (now : WallMs)
       | some kid, some tsStr, some nonce, some sigHex =>
           (parseNatSimple tsStr).bind fun ts =>
             (hexDecode sigHex).bind fun sig =>
-              (Auth.verifyApiKey pol st.auth now kid "REQ" req.path ⟨ts⟩ nonce req.body.toUTF8 sig).map
-                fun k => (k.userId, false)
+              let mStr := match req.method with | .GET => "GET" | .POST => "POST" | .PATCH => "PATCH" | .DELETE => "DELETE" | .OPTIONS => "OPTIONS" | _ => "GET"
+              (Auth.verifyApiKey pol st.auth now kid mStr req.path ⟨ts⟩ nonce req.body.toUTF8 sig).map fun k => (k.userId, false)
       | _, _, _, _ => none
 
 def errJson (status : Nat) (msg : String) : Http.Response := ServerWeb.errJson status msg

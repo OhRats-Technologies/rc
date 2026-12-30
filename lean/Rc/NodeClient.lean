@@ -129,7 +129,8 @@ def runEnroll (urlOpt nameOpt : Option String) (fallbackHost : String) : IO UInt
     | some u => u | none => if envUrl.isEmpty then defaultUrl else envUrl)
   let name := nameOpt.getD fallbackHost
   let plat ← detectPlatform
-  let pub ← FFI.freshBytes 32
+  let seed ← FFI.freshBytes 32
+  let pub := FFI.ed25519Pub seed
   let reqBody := Json.stringify (.obj [("name", .str name), ("platform", .str plat), ("pubkey", .str (hexEncode pub))])
   match ← curlJson "POST" (base ++ "/api/v1/enroll/start") reqBody with
   | .error e => do IO.eprintln s!"rc enroll: {e}"; pure 1
@@ -159,7 +160,7 @@ def runEnroll (urlOpt nameOpt : Option String) (fallbackHost : String) : IO UInt
                         else
                           let dir ← configDir
                           ensureDir dir
-                          let doc := Json.stringify (.obj [("url", .str base), ("deviceId", .str devId), ("workspaceId", .str wsId), ("name", .str name)])
+                          let doc := Json.stringify (.obj [("url", .str base), ("deviceId", .str devId), ("workspaceId", .str wsId), ("name", .str name), ("key", .str (hexEncode seed))])
                           IO.FS.writeFile (dir ++ "/enrollment.json") doc
                           let _ ← IO.Process.output { cmd := "chmod", args := #["600", dir ++ "/enrollment.json"] }
                           IO.println s!"Enrolled {name} ({devId}). Run `rc service install` (or `rc run`) to connect."
@@ -229,5 +230,22 @@ def runService (action : String) : IO UInt32 := do
         let out ← IO.Process.output { cmd := "systemctl", args := #["--user", "is-active", "rc.service"] }
         IO.println out.stdout.trimAscii.toString
         pure 0
+
+def runRemoteExec (device : String) (argv : List String) : IO (Option UInt32) := do
+  if device == "local" then return none
+  match ← loadSession with
+  | none => return none
+  | some (base, tok) =>
+      let body := Json.stringify (.obj [("argv", .arr (argv.map Json.Value.str))])
+      match ← curlJson "POST" (base ++ "/api/v1/processes/" ++ device) body (some tok) with
+      | .error e => do IO.eprintln s!"rc run: {e}"; pure (some 1)
+      | .ok raw =>
+          match Json.parse raw with
+          | some j =>
+              let out := (Json.getStr j "stdout").getD ""
+              if !out.isEmpty then IO.print out
+              let code := (Json.getNat j "exitCode").getD 0
+              pure (some code.toUInt32)
+          | none => do IO.println raw; pure (some 0)
 
 end Rc.NodeClient

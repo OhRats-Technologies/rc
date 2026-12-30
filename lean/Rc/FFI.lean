@@ -98,6 +98,11 @@ seed is not 32 bytes or the native call fails. -/
 def ed25519Sign (seed32 msg : ByteArray) : Option ByteArray :=
   none
 
+/-- Derive the 32-byte Ed25519 public key from a 32-byte private seed. -/
+@[extern "rc_ffi_ed25519_pub"]
+def ed25519Pub (seed32 : ByteArray) : ByteArray :=
+  ByteArray.empty
+
 /-- ECDSA over NIST P-256 verification (public inputs only).
 Arguments: uncompressed point bytes (0x04 ‖ x ‖ y), the SHA-256 digest
 of the signed message (prehashed — callers pass `sha256 msg`), DER

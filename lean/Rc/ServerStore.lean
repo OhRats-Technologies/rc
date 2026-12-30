@@ -114,6 +114,22 @@ def decTomb (v : Value) : Option Domain.Tombstone := do
   let pk := (getStr v "pk" >>= ServerRoutes.hexDecode).getD ByteArray.empty
   pure ⟨id, pk⟩
 
+def encFam (f : OAuthMcp.TokenFamily) : Value :=
+  .obj [("id", .str f.id), ("cid", .str f.clientId), ("uid", .str f.userId),
+        ("cap", .num (capToNat f.cap)), ("ah", .str (hexEncode f.accessHash)),
+        ("ae", .num f.accessExp.ms), ("rh", .str (hexEncode f.refreshHash)),
+        ("re", .num f.refreshExp.ms), ("rev", .bool f.revoked),
+        ("used", .arr (f.usedRefreshHashes.map fun h => Value.str (hexEncode h)))]
+
+def decFam (v : Value) : Option OAuthMcp.TokenFamily := do
+  let id ← getStr v "id"; let cid ← getStr v "cid"; let uid ← getStr v "uid"
+  let ah ← getStr v "ah" >>= ServerRoutes.hexDecode
+  let ae ← getNat v "ae"
+  let rh ← getStr v "rh" >>= ServerRoutes.hexDecode
+  let re ← getNat v "re"
+  let used := (getStrs v "used").filterMap ServerRoutes.hexDecode
+  pure ⟨id, uid, cid, capOfNat ((getNat v "cap").getD 0), ah, ⟨ae⟩, rh, ⟨re⟩, used, (getBool v "rev").getD false⟩
+
 def encodeState (st : ServerRoutes.FullState) : ByteArray :=
   let v : Value := .obj [
     ("v", .num 1),
@@ -124,7 +140,8 @@ def encodeState (st : ServerRoutes.FullState) : ByteArray :=
     ("workspaces", .arr (st.domain.workspaces.map encWs)),
     ("devices", .arr (st.domain.devices.map encDev)),
     ("tombstones", .arr (st.domain.tombstones.map encTomb)),
-    ("oauthClients", .arr (st.oauth.clients.map Value.str)) ]
+    ("oauthClients", .arr (st.oauth.clients.map Value.str)),
+    ("oauthFamilies", .arr (st.oauth.families.map encFam)) ]
   (Json.stringify v).toUTF8
 
 def decList {α : Type} (root : Value) (k : String) (f : Value → Option α) : List α :=
@@ -144,10 +161,11 @@ def decodeState (base : ServerRoutes.FullState) (bs : ByteArray) :
   let devices := decList root "devices" decDev
   let tombstones := decList root "tombstones" decTomb
   let clients := getStrs root "oauthClients"
+  let families := decList root "oauthFamilies" decFam
   pure { base with
     auth := ⟨users, creds, [], sessions, apiKeys⟩
     domain := ⟨workspaces, devices, tombstones, [], Replay.Registry.empty⟩
-    oauth := ⟨clients, [], []⟩ }
+    oauth := ⟨clients, [], families⟩ }
 
 def statePath (dataDir : String) : String := dataDir ++ "/rc-state.json"
 
