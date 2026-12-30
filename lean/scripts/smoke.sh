@@ -9,7 +9,7 @@ bin="${1:-$repo_root/lean/.lake/build/bin/rc}"
 port="${2:-18099}"
 
 "$bin" version | grep -q "rc-lean"
-"$bin" run dev -- /bin/echo smoke-ok | grep -q smoke-ok
+"$bin" run local -- /bin/echo smoke-ok | grep -q smoke-ok
 "$bin" frobnicate 2>/dev/null && { echo "smoke: unknown command must fail" >&2; exit 1; } || true
 
 "$bin" serve "$port" >/tmp/rc-smoke-server.log 2>&1 &

@@ -8,63 +8,79 @@ import Rc.ServerRoutes
 import Rc.TerminalGate
 
 /-!
-# Rc.LiveBridge: Concurrent SSE `/api/v1/events`, Node WebSocket transport, PTY Terminal & Remote Exec RPC
+# Rc.LiveBridge: Concurrent per-user SSE `/api/v1/events`, Node WebSocket transport, PTY Terminal & generic RPC
+
+SSE clients are scoped by user id: `broadcastSseTo` writes only to clients
+whose uid is in the recipient list. A Node device id may be connected only
+once at a time: a duplicate `handleNodeConnect` sends a close frame to the
+NEW fd and returns false without evicting the live connection. RPC replies
+are delivered generically: any JSON object carrying a `reqId` string with a
+registered waiter resolves that waiter with the raw response text.
 -/
 namespace Rc.LiveBridge
 
 structure Hub where
-  sseClients : IO.Ref (List UInt32)
+  sseClients : IO.Ref (List (String × UInt32))
   nodeConns : IO.Ref (List (String × UInt32))
-  termClients : IO.Ref (List (String × UInt32))
+  termClients : IO.Ref (List (String × String × UInt32))
   rpcWaiters : IO.Ref (List (String × IO.Ref (Option String)))
 
 def Hub.init : IO Hub := do
   pure ⟨← IO.mkRef [], ← IO.mkRef [], ← IO.mkRef [], ← IO.mkRef []⟩
 
-def broadcastSse (hub : Hub) (eventType jsonPayload : String) : IO Unit := do
+def broadcastSseTo (hub : Hub) (uids : List String) (eventType jsonPayload : String) : IO Unit := do
   let msg := (s!"event: {eventType}\ndata: {jsonPayload}\n\n").toUTF8
   let fds ← hub.sseClients.get
-  let mut alive : List UInt32 := []
-  for fd in fds do
-    let ok ← RealFFI.socketWrite fd msg
-    if ok then alive := fd :: alive
+  let mut alive : List (String × UInt32) := []
+  for (uid, fd) in fds do
+    if uids.any fun u => u == uid then
+      let ok ← RealFFI.socketWrite fd msg
+      if ok then alive := (uid, fd) :: alive
+    else
+      alive := (uid, fd) :: alive
   hub.sseClients.set alive
 
-partial def sseLoop (fd : UInt32) : IO Unit := do
-  match ← RealFFI.pollFd fd 15000 with
+partial def sseLoop (fd : UInt32) (validate : IO Bool) : IO Unit := do
+  if !(← validate) then pure ()
+  else match ← RealFFI.pollFd fd 15000 with
   | some true =>
       match ← RealFFI.socketRead fd 64 with
       | none => pure ()
-      | some bs => if bs.size == 0 then pure () else sseLoop fd
+      | some bs => if bs.size == 0 then pure () else sseLoop fd validate
   | _ =>
       let alive ← RealFFI.socketWrite fd ": ping\n\n".toUTF8
-      if alive then sseLoop fd else pure ()
+      if alive then sseLoop fd validate else pure ()
 
-def serveSse (hub : Hub) (fd : UInt32) : IO Unit := do
+def serveSse (hub : Hub) (uid : String) (fd : UInt32) (validate : IO Bool) : IO Unit := do
   let hdr := "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n: connected\n\n"
   let ok ← RealFFI.socketWrite fd hdr.toUTF8
   if !ok then return
-  hub.sseClients.modify (fd :: ·)
-  try sseLoop fd finally
-    hub.sseClients.modify (·.filter fun x => x != fd)
+  hub.sseClients.modify ((uid, fd) :: ·)
+  try sseLoop fd validate finally
+    hub.sseClients.modify (·.filter fun p => p.2 != fd)
 
 def sendWsText (fd : UInt32) (txt : String) : IO Bool :=
   RealFFI.socketWrite fd (WsRelay.encodeFrame .text txt.toUTF8)
 
 def tryDeliverRpc (hub : Hub) (payload : ByteArray) : IO Bool := do
   match String.fromUTF8? payload >>= Json.parse with
-  | some j =>
-      if (Json.getStr j "type") == some "exec.result" then
-        if let some rid := Json.getStr j "reqId" then
-          let ws ← hub.rpcWaiters.get
-          if let some (_, ref) := ws.find? fun p => p.1 == rid then
-            ref.set (some ((String.fromUTF8? payload).getD ""))
-          return true
-      pure false
   | none => pure false
+  | some j =>
+      match Json.getStr j "reqId" with
+      | none => pure false
+      | some rid =>
+          let ws ← hub.rpcWaiters.get
+          match ws.find? fun p => p.1 == rid with
+          | none => pure false
+          | some (_, ref) =>
+              ref.set (some ((String.fromUTF8? payload).getD ""))
+              pure true
 
 partial def dispatchNodeFrames (hub : Hub) (devId : String) (fd : UInt32) (bs : ByteArray) : IO (Bool × ByteArray) := do
-  match WsRelay.decodeFrame bs with
+  if WsRelay.frameBufferTooLarge bs then
+    let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .close ByteArray.empty)
+    pure (false, ByteArray.empty)
+  else match WsRelay.decodeFrame bs with
   | none => pure (true, bs)
   | some (f, rem) =>
       match f.opcode with
@@ -78,8 +94,9 @@ partial def dispatchNodeFrames (hub : Hub) (devId : String) (fd : UInt32) (bs : 
       | _ =>
           if !(← tryDeliverRpc hub f.payload) then
             let frame := WsRelay.encodeFrame .text f.payload
-            for (tid, cfd) in ← hub.termClients.get do
-              if tid == devId then let _ ← RealFFI.socketWrite cfd frame
+            match (← hub.termClients.get).find? (fun p : String × String × UInt32 => p.1 == devId) with
+            | some (_, _, cfd) => let _ ← RealFFI.socketWrite cfd frame; pure ()
+            | none => pure ()
           dispatchNodeFrames hub devId fd rem
 
 partial def nodeLoop (hub : Hub) (devId : String) (fd : UInt32) (buf : ByteArray := ByteArray.empty) : IO Unit := do
@@ -99,18 +116,30 @@ partial def nodeLoop (hub : Hub) (devId : String) (fd : UInt32) (buf : ByteArray
 def onlineIds (hub : Hub) : IO (List String) := do
   pure ((← hub.nodeConns.get).map Prod.fst)
 
-def handleNodeConnect (hub : Hub) (devId : String) (fd : UInt32) : IO Unit := do
-  hub.nodeConns.modify fun xs => (devId, fd) :: xs.filter fun p => p.1 != devId
-  broadcastSse hub "device.online" (Json.stringify (.obj [("deviceId", .str devId)]))
+def nodeConnected (hub : Hub) (devId : String) : IO Bool := do
+  pure ((← hub.nodeConns.get).any fun p => p.1 == devId)
+
+def handleNodeConnect (hub : Hub) (devId : String) (fd : UInt32)
+    (onEvent : String → String → IO Unit) : IO Bool := do
+  let conns ← hub.nodeConns.get
+  if conns.any fun p => p.1 == devId then
+    let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .close ByteArray.empty)
+    return false
+  hub.nodeConns.modify ((devId, fd) :: ·)
+  onEvent "device.online" (Json.stringify (.obj [("deviceId", .str devId)]))
   try nodeLoop hub devId fd ByteArray.empty finally
     let wasActive ← hub.nodeConns.modifyGet fun xs =>
       let still := xs.any fun p => p.1 == devId && p.2 == fd
       (still, xs.filter fun p => p.2 != fd)
     if wasActive then
-      broadcastSse hub "device.offline" (Json.stringify (.obj [("deviceId", .str devId)]))
+      onEvent "device.offline" (Json.stringify (.obj [("deviceId", .str devId)]))
+  pure true
 
 partial def dispatchTermFrames (fd nodeFd : UInt32) (bs : ByteArray) : IO (Bool × ByteArray) := do
-  match WsRelay.decodeFrame bs with
+  if WsRelay.frameBufferTooLarge bs then
+    let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .close ByteArray.empty)
+    pure (false, ByteArray.empty)
+  else match WsRelay.decodeFrame bs with
   | none => pure (true, bs)
   | some (f, rem) =>
       match f.opcode with
@@ -145,23 +174,24 @@ def presenceOf (hub : Hub) (devId : String) : IO TerminalGate.DevicePresence := 
   | some (_, nodeFd) => pure (.online nodeFd)
 
 /-- Accepts ONLY a proof-carrying `TerminalGate.ConnectedNode` witness:
-calling this for an offline device is a Lean compile-time type error. -/
-def handleTerminalWs (hub : Hub) (node : TerminalGate.ConnectedNode) (fd : UInt32) : IO Unit := do
-  hub.termClients.modify ((node.deviceId, fd) :: ·)
-  let _ ← sendWsText node.nodeFd "{\"type\":\"term.open\"}"
+calling this for an offline device is a Lean compile-time type error.
+`firstFrames` (e.g. `lock.sync`, then `term.grant`, then `term.open` JSON text
+frames) are sent to the Node first, in order; on exit `term.close` is always
+sent (the Node ignores it if no PTY is open). -/
+def handleTerminalWs (hub : Hub) (node : TerminalGate.ConnectedNode) (fd : UInt32) (uid : String) (firstFrames : List String) : IO Unit := do
+  hub.termClients.modify (· ++ [(node.deviceId, uid, fd)])
+  for f in firstFrames do let _ ← sendWsText node.nodeFd f
   try termLoop fd node.nodeFd ByteArray.empty finally
-    hub.termClients.modify (·.filter fun p => p.2 != fd)
+    hub.termClients.modify (·.filter fun p => p.2.2 != fd)
     let _ ← sendWsText node.nodeFd "{\"type\":\"term.close\"}"
 
-/-- Execute exact `argv` on a proof-carrying online `ConnectedNode` via WS RPC. -/
-def callNodeExec (hub : Hub) (node : TerminalGate.ConnectedNode) (reqId : String)
-    (argv : List String) (cwd : String) (timeoutMs : Nat := 15000) : IO (Option String) := do
+/-- Send a pre-built request frame to a proof-carrying online `ConnectedNode`
+and await the raw response text correlated by `reqId`, via generic RPC. -/
+def callNodeRequest (hub : Hub) (node : TerminalGate.ConnectedNode) (reqId : String)
+    (frameJson : String) (timeoutMs : Nat := 15000) : IO (Option String) := do
   let resRef ← IO.mkRef (none : Option String)
   hub.rpcWaiters.modify ((reqId, resRef) :: ·)
-  let req := Json.stringify (.obj [
-    ("type", .str "exec.run"), ("reqId", .str reqId),
-    ("argv", .arr (argv.map Json.Value.str)), ("cwd", .str cwd)])
-  let ok ← sendWsText node.nodeFd req
+  let ok ← sendWsText node.nodeFd frameJson
   if !ok then
     hub.rpcWaiters.modify (·.filter fun p => p.1 != reqId)
     return none
@@ -176,5 +206,15 @@ def callNodeExec (hub : Hub) (node : TerminalGate.ConnectedNode) (reqId : String
   let out ← wait steps
   hub.rpcWaiters.modify (·.filter fun p => p.1 != reqId)
   pure out
+
+/-- Backward-compat wrapper: execute exact `argv` on a proof-carrying online
+`ConnectedNode` via WS RPC, building the `exec.run` frame for `callNodeRequest`. -/
+def callNodeExec (hub : Hub) (node : TerminalGate.ConnectedNode) (reqId : String)
+    (argv : List String) (cwd : String) (timeoutMs : Nat := 15000) : IO (Option String) :=
+  callNodeRequest hub node reqId
+    (Json.stringify (.obj [
+      ("type", .str "exec.run"), ("reqId", .str reqId),
+      ("argv", .arr (argv.map Json.Value.str)), ("cwd", .str cwd)]))
+    timeoutMs
 
 end Rc.LiveBridge

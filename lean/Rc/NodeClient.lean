@@ -17,10 +17,13 @@ def configDir : IO String := Enrollment.configDir
 
 def ensureDir (d : String) : IO Unit := Enrollment.ensureDir d
 
-def curlJson (method url body : String) (cookie : Option String := none) : IO (Except String String) := do
-  let hdrs := [("Content-Type", "application/json")] ++
+def curlJsonHdr (method url body : String) (extra : List (String × String)) (cookie : Option String := none) : IO (Except String String) := do
+  let hdrs := [("Content-Type", "application/json")] ++ extra ++
     match cookie with | some c => [("Cookie", s!"rc_session={c}")] | none => []
   HttpClient.requestText method url body hdrs
+
+def curlJson (method url body : String) (cookie : Option String := none) : IO (Except String String) :=
+  curlJsonHdr method url body [] cookie
 
 def printQr (url : String) : IO Unit := do
   match QrEncode.renderHalfBlocks url with
@@ -52,9 +55,10 @@ def runLogin (urlOpt : Option String) : IO UInt32 := do
       match Json.parse raw >>= fun j => do
         let code ← Json.getStr j "code"
         let url ← Json.getStr j "url"
-        pure (code, url) with
+        let pollSecret ← (Json.getStr j "pollSecret").filter (fun s => !s.isEmpty)
+        pure (code, url, pollSecret) with
       | none => do IO.eprintln "rc login: invalid server response"; pure 1
-      | some (code, _) => do
+      | some (code, _, pollSecret) => do
           let url := base ++ "/#approve=" ++ code
           IO.println "Scan or open in your browser to sign in:\n"
           printQr url
@@ -63,7 +67,7 @@ def runLogin (urlOpt : Option String) : IO UInt32 := do
             | 0 => do IO.eprintln "rc login: timed out"; pure 1
             | k + 1 =>
                 IO.sleep 2000
-                match ← curlJson "GET" (base ++ "/api/v1/auth/qr/poll?code=" ++ code) "" with
+                match ← curlJsonHdr "GET" (base ++ "/api/v1/auth/qr/poll?code=" ++ code) "" [("X-RC-Poll-Secret", pollSecret)] with
                 | .ok resp =>
                     match Json.parse resp >>= fun j => Json.getStr j "status" with
                     | some "approved" =>
@@ -77,10 +81,32 @@ def runLogin (urlOpt : Option String) : IO UInt32 := do
                         let _ ← IO.Process.output { cmd := "chmod", args := #["600", dir ++ "/session.json"] }
                         IO.println s!"Logged in ({uid})"
                         pure 0
+                    | some "denied" => do IO.eprintln "rc login: poll secret rejected"; pure 1
                     | some "expired" => do IO.eprintln "rc login: code expired"; pure 1
                     | _ => poll k
-                | .error _ => poll k
+                | .error e =>
+                    if e == "HTTP 401" || e == "HTTP 403" then do IO.eprintln "rc login: poll secret rejected"; pure 1
+                    else poll k
           poll 150
+
+
+def runPairCode (urlOpt : Option String) : IO UInt32 := do
+  let envUrl := (← IO.getEnv "RC_URL").getD ""
+  let base := stripTrailingSlash (match urlOpt with
+    | some u => u | none => if envUrl.isEmpty then defaultUrl else envUrl)
+  match ← curlJson "POST" (base ++ "/api/v1/auth/qr/start") "{}" with
+  | .error e => do IO.eprintln s!"rc pair: {e}"; pure 1
+  | .ok raw =>
+      match Json.parse raw >>= fun j => do
+        let code ← Json.getStr j "code"
+        let url ← Json.getStr j "url"
+        pure (code, url) with
+      | none => do IO.eprintln "rc pair: invalid server response"; pure 1
+      | some (code, url) => do
+          IO.println "Open in your browser and approve this sign-in:\n"
+          printQr url
+          IO.println s!"code: {code}"
+          pure 0
 
 def runLogout : IO UInt32 := do
   if let some (base, tok) ← loadSession then
@@ -150,15 +176,25 @@ def runEnroll (urlOpt nameOpt : Option String) (fallbackHost : String) : IO UInt
                         let j := (Json.parse resp).getD (.obj [])
                         let devId := (Json.getStr j "deviceId").getD ""
                         let wsId := (Json.getStr j "workspaceId").getD ""
+                        let srvPk := (Json.getStr j "serverPubkey").getD ""
                         if devId.isEmpty then do IO.eprintln "rc enroll: missing deviceId"; pure 1
                         else
-                          let all ← Enrollment.upsert ⟨base, devId, wsId, name, hexEncode seed⟩
-                          IO.println s!"Enrolled {name} ({devId}) on {base} ({all.length} uplink(s))."
-                          if all.length > 1 then
-                            IO.println "Restart `rc service stop && rc service start` (or `rc run`) to connect the new uplink."
+                          let cand : Enrollment.Entry := ⟨base, devId, wsId, name, hexEncode seed, ""⟩
+                          let cur ← Enrollment.loadAll
+                          let existingPk := (cur.find? (fun x => Enrollment.sameKey x cand)).map (·.serverPubkeyHex) |>.getD ""
+                          if !existingPk.isEmpty && !srvPk.isEmpty && srvPk != existingPk then
+                            do IO.eprintln "rc enroll: server public key changed; refusing to overwrite pin"; pure 1
                           else
-                            IO.println "Run `rc service install` (or `rc run`) to connect."
-                          pure 0
+                            let entry := Enrollment.pinServerKey ⟨base, devId, wsId, name, hexEncode seed, existingPk⟩ srvPk
+                            let all ← Enrollment.upsert entry
+                            IO.println s!"Enrolled {name} ({devId}) on {base} ({all.length} uplink(s))."
+                            if srvPk.isEmpty && existingPk.isEmpty then
+                              IO.println "warning: server did not provide a signing key; remote exec stays disabled until you re-enroll"
+                            if all.length > 1 then
+                              IO.println "Restart `rc service stop && rc service start` (or `rc run`) to connect the new uplink."
+                            else
+                              IO.println "Run `rc service install` (or `rc run`) to connect."
+                            pure 0
                     | some "expired" => do IO.eprintln "rc enroll: expired"; pure 1
                     | _ => poll k
                 | .error _ => poll k
@@ -228,7 +264,7 @@ def runService (action : String) : IO UInt32 := do
 def runRemoteExec (device : String) (argv : List String) : IO (Option UInt32) := do
   if device == "local" then return none
   match ← loadSession with
-  | none => return none
+  | none => do IO.eprintln "rc run: not logged in (run `rc login`)"; return some 1
   | some (base, tok) =>
       let body := Json.stringify (.obj [("argv", .arr (argv.map Json.Value.str))])
       match ← curlJson "POST" (base ++ "/api/v1/processes/" ++ device) body (some tok) with

@@ -4,7 +4,6 @@ import Rc.Domain
 import Rc.TerminalGate
 import Rc.ServerWebCss
 import Rc.ServerWebHtml
-import Rc.ServerWebJs
 
 /-!
 # Rc.WebPages: Total Lean `PageState` server-rendered Web UI (zero client-side state drift)
@@ -25,7 +24,8 @@ def htmlEsc (s : String) : String :=
 inductive PageState where
   | setup (tokenRequired : Bool)
   | login (publicSignup : Bool)
-  | signup
+  | loginNext (publicSignup : Bool) (next : String)
+  | signup (siteKey : String)
   | devices (u : Auth.User) (ws : List Domain.Workspace) (ds : List (Domain.Device × TerminalGate.DevicePresence))
   | device (u : Auth.User) (ws : List Domain.Workspace) (ds : List (Domain.Device × TerminalGate.DevicePresence))
       (dev : Domain.Device) (p : TerminalGate.DevicePresence) (origin : String)
@@ -35,6 +35,7 @@ inductive PageState where
       (keys : List Auth.ApiKey)
   | mcp (u : Auth.User) (ws : List Domain.Workspace) (ds : List (Domain.Device × TerminalGate.DevicePresence)) (origin : String)
   | account (u : Auth.User) (ws : List Domain.Workspace) (ds : List (Domain.Device × TerminalGate.DevicePresence))
+  | oauthConsent (u : Auth.User) (reqId clientName redirectUri : String) (scopes : List String) (lifetimes : List (String × Nat))
 
 def isOnline : TerminalGate.DevicePresence → Bool
   | .online _ => true | .offline => false
@@ -83,6 +84,19 @@ def renderShell (u : Auth.User) (ws : List Domain.Workspace)
   "<section class=\"main-stage\"><div class=\"page\" id=\"pageRoot\">" ++ body ++ "</div></section></main>" ++
   ServerWebHtml.dialogs wsOpts (htmlEsc origin)
 
+def renderLogin (pubSignup : Bool) (next : Option String) : String :=
+  let su := if pubSignup then "<a class=\"text-action\" href=\"/signup\" style=\"text-decoration:none\">Create an account</a>" else ""
+  let nxt := match next with
+    | none => ""
+    | some n => "<input type=\"hidden\" name=\"next\" data-next=\"" ++ htmlEsc n ++ "\" value=\"" ++ htmlEsc n ++ "\">"
+  "<main class=\"auth-shell\"><div class=\"ohrats-grid\"></div><div class=\"auth-content\">" ++
+  "<div class=\"brand\">" ++ ServerWebHtml.rcMarkSvg 32 ++ "<span>RC</span></div>" ++
+  "<h1 class=\"auth-title\">Sign in to RC</h1><p class=\"meta\">Passkey authentication.</p>" ++
+  "<button class=\"or-button full\" id=\"loginBtn\" type=\"button\">Sign in with passkey</button>" ++
+  "<div style=\"display:flex;gap:16px;align-items:center\"><button class=\"text-action\" id=\"qrLoginBtn\" type=\"button\">Sign in with phone (QR)</button>" ++ su ++ "</div>" ++
+  "<div class=\"qr-box\" id=\"qrBox\" hidden><div id=\"qrSvg\"></div><p class=\"meta\">Scan with your phone to sign in without Bluetooth.</p></div>" ++
+  nxt ++ "<p class=\"err\" id=\"loginErr\"></p></div></main>"
+
 def renderBody (origin : String) : PageState → String
   | .setup tokReq =>
       let tokField := if tokReq then
@@ -95,21 +109,17 @@ def renderBody (origin : String) : PageState → String
       "<input id=\"setupName\" placeholder=\"Owner\" autocomplete=\"username\"></div>" ++ tokField ++
       "<button class=\"or-button full\" id=\"setupBtn\" type=\"submit\">Create owner passkey</button>" ++
       "<p class=\"err\" id=\"setupErr\"></p></form></div></main>"
-  | .login pubSignup =>
-      let su := if pubSignup then "<a class=\"text-action\" href=\"/signup\" style=\"text-decoration:none\">Create an account</a>" else ""
-      "<main class=\"auth-shell\"><div class=\"ohrats-grid\"></div><div class=\"auth-content\">" ++
-      "<div class=\"brand\">" ++ ServerWebHtml.rcMarkSvg 32 ++ "<span>RC</span></div>" ++
-      "<h1 class=\"auth-title\">Sign in to RC</h1><p class=\"meta\">Passkey authentication.</p>" ++
-      "<button class=\"or-button full\" id=\"loginBtn\" type=\"button\">Sign in with passkey</button>" ++
-      "<div style=\"display:flex;gap:16px;align-items:center\"><button class=\"text-action\" id=\"qrLoginBtn\" type=\"button\">Sign in with phone (QR)</button>" ++ su ++ "</div>" ++
-      "<div class=\"qr-box\" id=\"qrBox\" hidden><div id=\"qrSvg\"></div><p class=\"meta\">Scan with your phone to sign in without Bluetooth.</p></div>" ++
-      "<p class=\"err\" id=\"loginErr\"></p></div></main>"
-  | .signup =>
+  | .login pubSignup => renderLogin pubSignup none
+  | .loginNext pubSignup next => renderLogin pubSignup (some next)
+  | .signup siteKey =>
+      let widget := if siteKey.isEmpty then ""
+        else "<div class=\"cf-turnstile\" data-sitekey=\"" ++ htmlEsc siteKey ++ "\"></div>" ++
+          "<script src=\"https://challenges.cloudflare.com/turnstile/v0/api.js\" async defer></script>"
       "<main class=\"auth-shell\"><div class=\"ohrats-grid\"></div><div class=\"auth-content\">" ++
       "<div class=\"brand\">" ++ ServerWebHtml.rcMarkSvg 32 ++ "<span>RC</span></div>" ++
       "<h1 class=\"auth-title\">Create account</h1><p class=\"meta\">Register with a passkey.</p>" ++
       "<form id=\"signupForm\" class=\"auth-form\"><div class=\"field\"><label for=\"signupName\">Display name</label>" ++
-      "<input id=\"signupName\" placeholder=\"Your name\" required></div>" ++
+      "<input id=\"signupName\" placeholder=\"Your name\" required></div>" ++ widget ++
       "<button class=\"or-button full\" id=\"signupBtn\" type=\"submit\">Create passkey account</button>" ++
       "<a class=\"text-action\" href=\"/\" style=\"text-decoration:none\">Back to sign in</a>" ++
       "<p class=\"err\" id=\"signupErr\"></p></form></div></main>"
@@ -120,7 +130,7 @@ def renderBody (origin : String) : PageState → String
         "<tr><td colspan=\"3\" class=\"meta\" style=\"padding:28px 16px\">No devices enrolled yet. Click <strong>Enroll device</strong> or run <code>rc enroll</code>.</td></tr>"
       else ds.foldl (fun a (d, p) =>
         let on := isOnline p
-        a ++ "<tr onclick=\"location.href='/devices/" ++ htmlEsc d.id ++ "'\"><td><strong>" ++ htmlEsc d.name ++
+        a ++ "<tr data-dev-link=\"" ++ htmlEsc d.id ++ "\"><td><strong>" ++ htmlEsc d.name ++
         "</strong><span class=\"sub-txt\">" ++ htmlEsc (wsNameOf ws d.workspaceId) ++ "</span></td>" ++
         "<td><span class=\"plat-badge\">" ++ htmlEsc d.platform ++ "</span></td>" ++
         "<td><span class=\"stat-pill" ++ (if on then " on" else "") ++ "\"><span class=\"dot" ++ (if on then " on" else "") ++ "\"></span>" ++
@@ -176,11 +186,11 @@ def renderBody (origin : String) : PageState → String
         "<div class=\"section\"><h2>Endpoint</h2><pre class=\"code-box\">" ++ htmlEsc (mcpOrigin ++ "/mcp") ++ "</pre></div>" ++
         "<div class=\"section\"><h2>Tools</h2><table class=\"tbl\"><tbody>" ++
         "<tr><td class=\"mono\">machines_list</td><td class=\"meta\">List enrolled computers (observe)</td></tr>" ++
-        "<tr><td class=\"mono\">process_run</td><td class=\"meta\">Start process with wait_ms &amp; idempotency_key (terminal)</td></tr>" ++
+        "<tr><td class=\"mono\">process_run</td><td class=\"meta\">Start process with wait_ms &amp; idempotency_key (terminal; Owner passkey grant required)</td></tr>" ++
         "<tr><td class=\"mono\">process_status</td><td class=\"meta\">Read bounded cursor output journal</td></tr>" ++
         "<tr><td class=\"mono\">process_input</td><td class=\"meta\">Write exact bytes or EOF</td></tr>" ++
         "<tr><td class=\"mono\">process_cancel</td><td class=\"meta\">Send INT, TERM, or KILL</td></tr>" ++
-        "<tr><td class=\"mono\">image_view</td><td class=\"meta\">View an image asset (observe)</td></tr></tbody></table></div>"
+        "<tr><td class=\"mono\">image_view</td><td class=\"meta\">View an image asset (terminal)</td></tr></tbody></table></div>"
       renderShell u ws ds mcpOrigin "mcp" "" body
   | .account u ws ds =>
       let body := "<div class=\"page-head\"><div><p class=\"eyebrow\">Account</p>" ++
@@ -189,17 +199,38 @@ def renderBody (origin : String) : PageState → String
         "<div class=\"section\"><h2>Danger zone</h2><p class=\"meta\">Deleting your account removes owned workspaces and enrolled devices.</p>" ++
         "<div><button class=\"or-button danger\" id=\"openDelAcct\">Delete account</button></div></div>"
       renderShell u ws ds origin "" "" body
+  | .oauthConsent _u reqId clientName redirectUri scopes lifetimes =>
+      let obsChk := if scopes.contains "mcp:observe" || scopes.contains "observe" then " checked" else ""
+      let ltOpts := lifetimes.foldl (fun a p => a ++ "<option value=\"" ++ htmlEsc p.1 ++ "\">" ++ htmlEsc p.1 ++ "</option>") ""
+      "<main class=\"auth-shell\" data-mcp-request=\"" ++ htmlEsc reqId ++ "\"><div class=\"ohrats-grid\"></div><div class=\"auth-content\">" ++
+      "<div class=\"brand\">" ++ ServerWebHtml.rcMarkSvg 32 ++ "<span>RC</span></div>" ++
+      "<h1 class=\"auth-title\">Allow " ++ htmlEsc clientName ++ " to access RC MCP</h1>" ++
+      "<p class=\"meta\">It will send you to <span class=\"mono\">" ++ htmlEsc redirectUri ++ "</span></p>" ++
+      "<p class=\"meta\">Review the access this client is requesting, then approve or cancel.</p>" ++
+      "<form data-mcp-form method=\"post\" action=\"/oauth/authorize/approve\">" ++
+      "<input type=\"hidden\" name=\"request_id\" value=\"" ++ htmlEsc reqId ++ "\">" ++
+      "<div class=\"field\"><label><input type=\"checkbox\" name=\"scope\" value=\"mcp:observe\"" ++ obsChk ++ "> Observe — list machines and read process output</label></div>" ++
+      "<div class=\"field\"><label><input type=\"checkbox\" name=\"scope\" value=\"mcp:terminal\"> Terminal — run and control processes (requires an Owner passkey grant)</label></div>" ++
+      "<div class=\"field\"><label for=\"mcpLifetime\">Grant lifetime</label><select name=\"lifetime\" id=\"mcpLifetime\">" ++ ltOpts ++ "</select></div>" ++
+      "<button class=\"or-button full\" type=\"submit\">Approve</button>" ++
+      "<button class=\"or-button\" type=\"button\" data-mcp-cancel>Cancel</button>" ++
+      "<p class=\"err\" data-mcp-error></p></form></div></main>"
 
 def renderDocument (ps : PageState) (origin : String := "https://rc.ohrats.party") : String :=
   "<!doctype html><html lang=\"en\" class=\"dark\"><head><meta charset=\"utf-8\">" ++
   "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>RC</title>" ++
   "<style>" ++ ServerWebCss.stylesheet ++ "</style></head><body>" ++
-  renderBody origin ps ++ "<script>" ++ ServerWebJs.script ++ "</script></body></html>"
+  renderBody origin ps ++ "<script src=\"/app.js\" defer></script></body></html>"
 
 /-! ### Theorems -/
 
 /-- Offline devices can NEVER render an active Terminal button in server-rendered HTML. -/
 theorem offline_page_no_terminal_btn (d : Domain.Device) :
     renderDeviceTermAction d .offline = "" := rfl
+
+/- Documents load `/app.js` as an external script (CSP forbids inline scripts). -/
+#guard ((renderDocument (.loginNext true "/devices") "https://x").splitOn "<script src=\"/app.js\"").length == 2
+/- The login-next page carries the escaped post-login destination. -/
+#guard ((renderBody "https://x" (.loginNext true "/devices?a\"b")).splitOn "data-next=\"/devices?a&quot;b\"").length == 2
 
 end Rc.WebPages

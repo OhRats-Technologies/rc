@@ -13,9 +13,36 @@ script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 lean_dir=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 cd "$lean_dir"
 
+# Hold the cross-process compile guard for the WHOLE build (gate +
+# lake build rc + link) so no parallel Lean compile can interleave.
+# check-axioms.sh is told to skip its own guard via RC_SKIP_GUARD=1.
+mkdir -p .lake
+lock=.lake/compile-guard
+tries=0
+while ! mkdir "$lock" 2>/dev/null; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 90 ]; then
+    echo "build-exe: another Lean compile has held the lock >180s; refusing to parallel-compile (OOM guard)." >&2
+    exit 75
+  fi
+  sleep 2
+done
+echo "$$" >"$lock/owner"
+cleanup() {
+  if [ -f "$lock/owner" ] && [ "$(cat "$lock/owner" 2>/dev/null)" = "$$" ]; then
+    rm -f "$lock/owner"
+    rmdir "$lock" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+# Axiom/proof gate (fatal): refuse to build on sorry, stray axioms,
+# native_decide, or non-allowlisted axioms in the AxiomCheck report.
+RC_SKIP_GUARD=1 sh scripts/check-axioms.sh
+
 prefix=$(lean --print-prefix)
 mkdir -p .lake/build/ir .lake/build/bin
-for f in rc_durability rc_spawn rc_socket rc_tty; do
+for f in rc_durability rc_spawn rc_pty rc_socket rc_tty; do
   cc -O2 -I"$prefix/include" -c "shim/$f.c" -o ".lake/build/ir/$f.o"
 done
 # Crypto shim (Rc.FFI externs) needs OpenSSL libcrypto headers/libs:
@@ -37,6 +64,7 @@ for f in rc_crypto rc_crypto_asym rc_tls; do
     -c "shim/$f.c" -o ".lake/build/ir/$f.o"
 done
 
+rm -f .lake/build/bin/rc.rsp
 set +e
 if command -v timeout >/dev/null 2>&1; then
   timeout 900 lake build rc
@@ -62,7 +90,7 @@ fi
 MACOSX_DEPLOYMENT_TARGET=99.0 "$prefix/bin/clang" \
   -o .lake/build/bin/rc @.lake/build/bin/rc.rsp \
   .lake/build/ir/rc_durability.o .lake/build/ir/rc_spawn.o \
-  .lake/build/ir/rc_socket.o .lake/build/ir/rc_tty.o \
+  .lake/build/ir/rc_pty.o .lake/build/ir/rc_socket.o .lake/build/ir/rc_tty.o \
   .lake/build/ir/rc_crypto.o .lake/build/ir/rc_crypto_asym.o \
   .lake/build/ir/rc_tls.o \
   $ossl_lib -lssl -lcrypto $extra_libs

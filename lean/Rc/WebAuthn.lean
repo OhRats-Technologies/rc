@@ -163,12 +163,15 @@ def extractCoseP256 (c : Cbor) : Option ByteArray :=
       | _, _ => none
   | _ => none
 
+def extractAuthData (attObj : ByteArray) : Option ByteArray := do
+  let root ← parseCbor attObj
+  match root with
+  | .map ps => match cborLookupText ps "authData" with | some (.bytes b) => some b | _ => none
+  | _ => none
+
 /-- Extract `(credId, pubkey65)` from WebAuthn CBOR `attestationObject`. -/
 def extractAttestationKey (attObj : ByteArray) : Option (ByteArray × ByteArray) := do
-  let root ← parseCbor attObj
-  let authData ← match root with
-    | .map ps => match cborLookupText ps "authData" with | some (.bytes b) => some b | _ => none
-    | _ => none
+  let authData ← extractAuthData attObj
   -- authData layout: rpIdHash(32) + flags(1) + signCount(4) + aaguid(16) + credIdLen(2) + credId + coseKey
   if authData.size < 55 then none
   else do
@@ -181,21 +184,108 @@ def extractAttestationKey (attObj : ByteArray) : Option (ByteArray × ByteArray)
       let pk ← extractCoseP256 cose
       some (credId, pk)
 
-/-- Verify a browser WebAuthn P-256 assertion:
-1. `clientDataJSON` parses as JSON and carries the exact base64url `challenge`.
-2. `FFI.ecdsaP256Verify pubkey (sha256 (authData ++ sha256 clientDataJSON)) derSig = true`. -/
-def verifyWebAuthnAssertion (pubkey challenge authData clientDataJson derSig : ByteArray) : Bool :=
+/-! ### Full WebAuthn origin / RP ID / UP / UV / challenge binding -/
+
+structure Expect where
+  rpId : String
+  origin : String
+deriving DecidableEq, Repr
+
+/-- Pure `clientDataJSON` field checks: exact ceremony type, expected origin,
+expected base64url challenge, and not a cross-origin ceremony. -/
+def clientFieldsOk (expectedType : String) (exp : Expect) (expectedChal : String)
+    (t : Option String) (o : Option String) (c : Option String) (co : Bool) : Bool :=
+  decide (t = some expectedType) && decide (o = some exp.origin) &&
+  decide (c = some expectedChal) && !co
+
+def clientDataValid (expectedType : String) (exp : Expect) (challenge : ByteArray)
+    (clientDataJson : ByteArray) : Bool :=
   match String.fromUTF8? clientDataJson >>= Json.parse with
   | none => false
   | some j =>
-      let expectedChal := encodeBase64Url challenge
-      let gotChal := (Json.getStr j "challenge").getD ""
-      let signed := authData ++ FFI.sha256 clientDataJson
-      decide (gotChal = expectedChal) &&
-      FFI.ecdsaP256Verify pubkey (FFI.sha256 signed) derSig
+      clientFieldsOk expectedType exp (encodeBase64Url challenge)
+        (Json.getStr j "type") (Json.getStr j "origin") (Json.getStr j "challenge")
+        ((Json.getBool j "crossOrigin").getD false)
+
+/-- UP (bit 0) and UV (bit 2) always required; AT (bit 6) additionally required on registration. -/
+def flagsValid (forReg : Bool) (flags : Nat) : Bool :=
+  Nat.testBit flags 0 && Nat.testBit flags 2 && (!forReg || Nat.testBit flags 6)
+
+/-- Check `authData` RP ID hash and flags, returning the authenticator `signCount`. -/
+def authDataCheck (exp : Expect) (forReg : Bool) (authData : ByteArray) : Option Nat :=
+  if authData.size < 37 then none
+  else if authData.extract 0 32 != FFI.sha256 exp.rpId.toUTF8 then none
+  else
+    let flags := (authData.data.getD 32 0).toNat
+    if !flagsValid forReg flags then none
+    else readUintBE authData 33 4
+
+/-- Verify a full WebAuthn assertion (clientData type/origin/challenge, RP ID hash,
+UP + UV flags, and P-256 ECDSA or Ed25519 signature over the authenticator-signed data). -/
+def verifyAssertionFull (exp : Expect) (pubkey challenge authData clientDataJson sig : ByteArray) : Bool :=
+  if !clientDataValid "webauthn.get" exp challenge clientDataJson then false
+  else
+    match authDataCheck exp false authData with
+    | none => false
+    | some _ =>
+        let signed := authData ++ FFI.sha256 clientDataJson
+        if pubkey.size = 65 && pubkey.data.getD 0 0 = 0x04 then
+          FFI.ecdsaP256Verify pubkey (FFI.sha256 signed) sig
+        else if pubkey.size = 32 then FFI.ed25519Verify pubkey signed sig
+        else false
+
+/-- Verify a full WebAuthn registration attestation's `clientDataJSON` and `authData`
+fields, returning `(attestedCredId, pk65)` on success. Callers must also bind the
+presented credential ID to `attestedCredId` and enforce credential-ID uniqueness. -/
+def verifyRegistration (exp : Expect) (challenge : ByteArray)
+    (attObj clientDataJson : ByteArray) : Option (ByteArray × ByteArray) := do
+  if !clientDataValid "webauthn.create" exp challenge clientDataJson then none
+  else
+    let authData ← extractAuthData attObj
+    let _ ← authDataCheck exp true authData
+    extractAttestationKey attObj
+
+/-! ### Theorems -/
+
+theorem clientFieldsOk_type {expectedType : String} {exp : Expect} {chal : String}
+    {t o c : Option String} {co : Bool}
+    (h : clientFieldsOk expectedType exp chal t o c co = true) : t = some expectedType := by
+  simp only [clientFieldsOk, Bool.and_eq_true, decide_eq_true_eq] at h
+  grind
+
+theorem clientFieldsOk_origin {expectedType : String} {exp : Expect} {chal : String}
+    {t o c : Option String} {co : Bool}
+    (h : clientFieldsOk expectedType exp chal t o c co = true) : o = some exp.origin := by
+  simp only [clientFieldsOk, Bool.and_eq_true, decide_eq_true_eq] at h
+  grind
+
+theorem clientFieldsOk_challenge {expectedType : String} {exp : Expect} {chal : String}
+    {t o c : Option String} {co : Bool}
+    (h : clientFieldsOk expectedType exp chal t o c co = true) : c = some chal := by
+  simp only [clientFieldsOk, Bool.and_eq_true, decide_eq_true_eq] at h
+  grind
+
+theorem flagsValid_uv {forReg : Bool} {flags : Nat}
+    (h : flagsValid forReg flags = true) : Nat.testBit flags 2 = true := by
+  simp only [flagsValid, Bool.and_eq_true] at h
+  grind
+
+theorem missing_uv_flags_rejected (forReg : Bool) (flags : Nat)
+    (h : Nat.testBit flags 2 = false) : flagsValid forReg flags = false := by
+  simp [flagsValid, h]
+
+theorem verifyAssertionFull_binds_clientData {exp : Expect} {pk chal ad cd sig : ByteArray}
+    (h : verifyAssertionFull exp pk chal ad cd sig = true) :
+    clientDataValid "webauthn.get" exp chal cd = true := by
+  unfold verifyAssertionFull at h
+  split at h <;> simp_all
 
 /-- PKCE S256 verification: `base64url(sha256(verifier)) = challenge`. -/
 def verifyPkceS256 (verifier challenge : String) : Bool :=
-  !verifier.isEmpty && decide (encodeBase64Url (FFI.sha256 verifier.toUTF8) = challenge)
+  let okChar (c : Char) : Bool :=
+    decide ('0' ≤ c ∧ c ≤ '9') || decide ('A' ≤ c ∧ c ≤ 'Z') || decide ('a' ≤ c ∧ c ≤ 'z') ||
+    c == '-' || c == '.' || c == '_' || c == '~'
+  decide (43 ≤ verifier.length ∧ verifier.length ≤ 128) && verifier.toList.all okChar &&
+  decide (encodeBase64Url (FFI.sha256 verifier.toUTF8) = challenge)
 
 end Rc.WebAuthn

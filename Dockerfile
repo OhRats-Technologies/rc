@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.4 AS web
+FROM oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS web
 WORKDIR /src
 COPY package.json bun.lock tsconfig.json ./
 RUN bun install --frozen-lockfile
@@ -7,21 +7,33 @@ COPY public ./public
 COPY scripts/copy-installers.ts ./scripts/copy-installers.ts
 RUN bun run build:client
 
-FROM debian:bookworm-slim AS lean-build
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS lean-build
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates curl git build-essential libssl-dev \
  && rm -rf /var/lib/apt/lists/*
 COPY lean/lean-toolchain /tmp/lean-toolchain
-RUN curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-      | sh -s -- -y --default-toolchain "$(cat /tmp/lean-toolchain)" \
- && rm /tmp/lean-toolchain
+RUN set -eu; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) target=x86_64-unknown-linux-gnu; sha=797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4 ;; \
+      arm64) target=aarch64-unknown-linux-gnu; sha=bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695 ;; \
+      *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/elan-init.tar.gz \
+      "https://github.com/leanprover/elan/releases/download/v4.5.0/elan-${target}.tar.gz"; \
+    echo "$sha  /tmp/elan-init.tar.gz" | sha256sum -c -; \
+    mkdir -p /tmp/elan-init-dir; \
+    tar -xzf /tmp/elan-init.tar.gz -C /tmp/elan-init-dir elan-init; \
+    chmod 0755 /tmp/elan-init-dir/elan-init; \
+    /tmp/elan-init-dir/elan-init -y --default-toolchain "$(cat /tmp/lean-toolchain)"; \
+    rm -rf /tmp/elan-init.tar.gz /tmp/elan-init-dir /tmp/lean-toolchain
 ENV PATH="/root/.elan/bin:${PATH}"
 WORKDIR /src
 COPY lean ./lean
 RUN cd lean && lake build Rc && sh scripts/build-exe.sh
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates curl tini libssl3 \

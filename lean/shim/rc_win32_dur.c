@@ -42,6 +42,61 @@ lean_obj_res rc_rename_atomic(lean_obj_arg oldArg, lean_obj_arg newArg) {
     return rc_bool(ok);
 }
 
+/* Atomic private write parity: CREATE_NEW gives exclusive creation of
+ * dst+".tmp."+suffix (fails on any pre-existing file/symlink, so a
+ * pre-planted link cannot redirect the write), full WriteFile loop,
+ * FlushFileBuffers, then atomic MoveFileExW replace with
+ * MOVEFILE_WRITE_THROUGH (never deletes dst first; write-through flushes
+ * the directory metadata change, and FlushFileBuffers on a directory
+ * handle is unsupported on NTFS anyway). POSIX mode has no NTFS ACL
+ * equivalent; when no write bit is set we also set FILE_ATTRIBUTE_READONLY
+ * on the temp file before rename. Any failure unlinks tmp and returns 0. */
+lean_obj_res rc_write_atomic_mode(lean_obj_arg dstArg, lean_obj_arg dataArg,
+                                  uint32_t modeArg, lean_obj_arg suffixArg) {
+    const char *dst = rc_cstr(dstArg);
+    const char *suffix = rc_cstr(suffixArg);
+    if (dst[0] == '\0') return rc_bool(0);
+    size_t dlen = strlen(dst), slen = strlen(suffix), mlen = 5; /* ".tmp." */
+    if (dlen > (size_t)-1 - mlen - slen - 1) return rc_bool(0);
+    char *tmp = malloc(dlen + mlen + slen + 1);
+    if (tmp == NULL) return rc_bool(0);
+    memcpy(tmp, dst, dlen);
+    memcpy(tmp + dlen, ".tmp.", mlen);
+    memcpy(tmp + dlen + mlen, suffix, slen + 1);
+    wchar_t *wtmp = rc_win_wide(tmp);
+    wchar_t *wdst = rc_win_wide(dst);
+    free(tmp);
+    if (wtmp == NULL || wdst == NULL) { free(wtmp); free(wdst); return rc_bool(0); }
+
+    HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    int ok = h != INVALID_HANDLE_VALUE;
+    const uint8_t *data = dataArg == NULL ? NULL : lean_sarray_cptr(dataArg);
+    size_t n = dataArg == NULL ? 0 : lean_sarray_size(dataArg), off = 0;
+    while (ok && off < n) {
+        size_t left = n - off;
+        DWORD chunk = left > 0x100000u ? 0x100000u : (DWORD)left;
+        DWORD written = 0;
+        if (!WriteFile(h, data + off, chunk, &written, NULL) || written == 0) {
+            ok = 0;
+            break;
+        }
+        off += (size_t)written;
+    }
+    if (ok) ok = FlushFileBuffers(h) != 0;
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (ok && (modeArg & 0222u) == 0)
+        (void)SetFileAttributesW(wtmp, FILE_ATTRIBUTE_READONLY);
+    if (ok) {
+        ok = MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+        if (!ok) (void)SetFileAttributesW(wtmp, FILE_ATTRIBUTE_NORMAL);
+    }
+    if (!ok) (void)DeleteFileW(wtmp);
+    free(wtmp);
+    free(wdst);
+    return rc_bool(ok);
+}
+
 /* Per-process singleton lock, same semantics as the POSIX side:
  * same path again -> true while held; different path -> false.
  * The handle stays open for process life by design; share mode 0

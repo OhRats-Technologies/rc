@@ -10,42 +10,117 @@ Preserve relevant logs and artifacts, but redact setup tokens, enrollment tokens
 
 Only the newest published release is supported. Security fixes move forward to a new immutable tag; published tags are not rewritten.
 
-## Security model
+## Security model (Lean runtime, v0.25.0)
 
-- Human browser/CLI terminal control uses authenticated key agreement and application-layer AES-GCM inside the authenticated control WebSocket pipe. The server relays ciphertext only. There is no hosted terminal fallback.
-- The Node validates control grants, device identity, Owner-signed execution grants, and RC Lock locally before execution.
-- Browser accounts use passkeys. Credential creation, revocation, and destructive actions require fresh passkey step-up.
-- CLI and API clients use Ed25519 proof-of-possession signatures bound to method, path/query, timestamp, nonce, and body digest.
-- Node HTTP uses a separate Ed25519 signature domain and replay protection.
-- Enrollment tokens, invites, OAuth codes, nonces, and step-up tokens are one-time or replay-resistant and expire.
-- Workspace roles and client scopes are both enforced. Server-side process allocation alone is not execution authority.
-- Device deletion records a revocation tombstone.
-- Public signup is off by default and requires both Turnstile keys when enabled.
-- Security headers include CSP, frame denial, MIME sniffing denial, no-referrer, restrictive permissions policy, and HSTS on HTTPS origins.
-- Private HTML, JSON, and SSE responses default to `Cache-Control: no-store`.
-- Request bodies and hosted MCP output are bounded.
+- Human accounts use passkeys only. Every HTTP WebAuthn ceremony requires
+  `clientDataJSON` type/origin/challenge binding, RP-ID hash, UP+UV flags, and
+  authenticator signCount clone checks. Registration additionally binds the
+  presented credential ID to the attested credential ID and rejects duplicates.
+- Sessions store only SHA-256 token hashes. Session tokens, user IDs, workspace
+  IDs, OAuth access/refresh tokens, family IDs, and codes are independent CSPRNG
+  draws — no credential is derived from another identifier.
+- Every route is gated before handling by an exhaustive authorization table
+  (`Rc.ServerPolicy`): public vs authenticated principal vs human session vs
+  fresh passkey step-up vs execute vs Node PoP vs MCP Bearer. API keys can never
+  satisfy human-session or step-up requirements.
+- CLI/API Ed25519 PoP signatures cover exact method, path/query, timestamp,
+  nonce, and body hash, with an expiry-bounded nonce registry — replays are
+  rejected. The same construction authenticates Node heartbeat/connect.
+- MCP is standard Streamable HTTP + OAuth 2.1 (PKCE S256, dynamic registration,
+  RFC 9728/8414 discovery, form-encoded token endpoint, rotating refresh tokens
+  with reuse revocation and an absolute grant-lifetime cap). Terminal grants are
+  Owner-signed, passkey-consented, and verified again on the Node against its
+  local RC Lock snapshot (owner role, control key, grant hash, scope, expiry)
+  before any process starts. There is no server-local execution path.
+- Browser terminal opens require a fresh passkey step-up, an operator-or-owner
+  workspace role, and a browser-signed control grant verified against the
+  workspace RC Lock chain; the Node re-verifies that grant locally before
+  spawning a PTY. Terminal bytes then relay between browser and Node through
+  the server over TLS — the hosted relay sees terminal plaintext (see below).
+- HTTP API/CLI exact-argv exec requires a stepped-up session (or an
+  operator-capable API key), operator workspace role, and a frame signed by the
+  enrollment-pinned server identity key, verified on the Node before spawning.
+- Node enrollment pins the server Ed25519 key at enrollment time (never
+  overwritten). Lock syncs are accepted only with that key's signature, and a
+  410 revocation removes the uplink only with a signed tombstone.
+- Device deletion records a revocation tombstone before removing the device row.
+- Public signup is off by default (`RC_PUBLIC_SIGNUP=1` enables it) and, when a
+  Turnstile secret is configured, signup requires a verified Turnstile proof.
+  First-instance setup is fail-closed unless `RC_SETUP_TOKEN` matches or the
+  deployment explicitly sets `RC_ALLOW_OPEN_SETUP=1`.
+- Cookies are `HttpOnly; SameSite=Lax` (plus `Secure` on HTTPS origins).
+  Security headers include CSP (`script-src 'self'` — no `'unsafe-inline'`),
+  frame denial, MIME-sniffing denial, no-referrer, restrictive permissions
+  policy, and HSTS. Private responses default to `Cache-Control: no-store`.
+- Server state (`/data/rc-state.json`, `/data/server-identity.json`) is written
+  atomically with mode `0600` via exclusive-create temp files, and corrupt
+  state fails server startup loudly instead of resetting to setup.
 
-SSH and MCP are explicit hosted-relay surfaces. SSH is authenticated by a registered public key bound to a control client. MCP uses OAuth 2.0 authorization code flow with PKCE, explicit account/tool consent, passkey-approved consent, and strict Version-2 Owner-signed RC Lock grants. Each request re-evaluates the current workspace role; Terminal operations require current Owner access. Each Node verifies the local lock grant hash, passkey-backed control proof, grant signature, device, scope, Owner role, and expiry before process or image operations. Treat these paths as different trust boundaries from direct browser/CLI control.
+## Proven vs not proven / not wired
+
+Lean theorems cover the pure core: credential independence helpers, ceremony
+soundness (assertion verification, signCount), OAuth code/refresh guards,
+one-shot codes, grant-lifetime caps, revocation denial, RC Lock transition
+validity, replay rejection, and per-route authorization gates. The axiom gate
+(`lean/scripts/check-axioms.sh`) fails the build on any axiom outside the
+allowlist in `Rc.FFI`, and `lean/scripts/mutation-test.py` verifies the proofs
+catch deliberately broken rules.
+
+Explicitly **not** proven or **not yet wired** — do not rely on these yet:
+
+- The encrypted browser/CLI control pipe (`Rc.Control` X25519/HKDF/AES-GCM
+  primitives) is **not wired** to any transport; `/api/v1/control/pipe/*`
+  returns 404. Browser terminal plaintext therefore transits hosted RC memory
+  (over TLS) exactly like MCP/SSH-style relays. Treat hosted terminal/MCP
+  command and output text as server-visible; it is never persisted to disk.
+- API/CLI exec trusts the enrollment-pinned server endpoint signature in
+  addition to server-side session checks; only MCP exec carries an independent
+  Owner-signed grant the Node verifies without trusting the server.
+- Initial RC Lock snapshots are created at MCP consent from server-side
+  workspace state and delivered under the pinned server signature; a Node
+  enrolling against a malicious endpoint can pin that endpoint's key. Pin via
+  the browser enrollment flow from a trusted origin.
+- `rc upgrade` verifies SHA-256 checksums downloaded from the same GitHub
+  release origin as the binary; there is no offline release-signing key yet.
+- There is no per-IP rate limiter; protections are bounded request reads,
+  bounded journals/rings, and authentication gates. Put additional limits in
+  your reverse proxy if exposed to hostile traffic.
+- No SSH gateway is implemented in the Lean binary.
 
 ## Secrets and local state
 
-The server data directory and database use owner-only Unix permissions. `~/.config/rc/device.json`, `account.json`, and `lock.json` contain high-value secrets and are also owner-only. Never sync them through consumer cloud storage, paste them into support channels, or include them in diagnostics.
+The server data directory uses owner-only permissions. The server identity seed
+(`/data/server-identity.json`) is a high-value secret: anyone holding it can
+sign lock syncs, tombstones, and API exec frames for every enrolled Node.
+Client state lives in `~/.config/rc/` (`enrollment.json` including the Node
+Ed25519 private seed, per-device `lock-<deviceId>.json`, and CLI
+`session.json`), all written `0600`. Never sync them through consumer cloud
+storage, paste them into support channels, or include them in diagnostics.
 
-API secrets are shown once. The `rcsk_...` value contains a private key; rotate it immediately if copied to an untrusted machine or log. A server backup contains passkey and authorization records but not Node private identity keys.
+API secrets are shown once. The `rcsk_...` value contains a private key; rotate it immediately if copied to an untrusted machine or log. A server backup contains passkey and authorization records and the server identity seed, but not Node private identity keys.
 
 ## Deployment requirements
 
-- Use HTTPS for every non-localhost deployment and keep `PUBLIC_URL` stable.
-- Generate a high-entropy `RC_SETUP_TOKEN`; open the exact setup link and avoid retaining it in shell history.
-- Set `RC_TRUST_PROXY=1` only when the proxy removes untrusted forwarding headers.
-- Restrict access to the SQLite volume and container environment.
-- Keep host time synchronized because signed requests have a 60-second acceptance window.
-- Keep tested backups and verify restores in isolation.
-- Monitor failed authentication, replay conflicts, rate limits, Node churn, and unexpected service restarts.
+- Use HTTPS for every non-localhost deployment and keep the public URL stable
+  (`RC_PUBLIC_URL` / `COOLIFY_URL`). When an HTTPS public URL is configured it
+  always wins over `Host`/`X-Forwarded-Proto` headers for generated links.
+- Generate a high-entropy `RC_SETUP_TOKEN`; avoid retaining it in shell history.
+  Leave `RC_ALLOW_OPEN_SETUP` unset in production.
+- Set `RC_TURNSTILE_SECRET_KEY` and `RC_TURNSTILE_SITE_KEY` before enabling
+  public signup.
+- Restrict access to the data volume and container environment.
+- Keep host time synchronized because signed requests have a bounded
+  acceptance window (`RC_CLOCK_SKEW_MS`, default 60 s).
+- Keep tested backups and verify restores in isolation (restores must include
+  `server-identity.json` or Nodes must re-enroll).
+- Monitor failed authentication, replay conflicts, and unexpected restarts.
 - Revoke credentials and device records before forensic re-enrollment after compromise.
 
 ## Cryptographic changes
 
 Changes to domains, canonical request payloads, grants, key derivation, nonces, counters, or serialization require deterministic fixtures, positive/negative cross-component tests, and replay tests. Never reuse a key/nonce pair or silently downgrade to plaintext or a hosted fallback.
 
-CI audits the Go module graph with `govulncheck` and the Bun graph against the registry advisory service. New vulnerabilities fail validation. Keep `go.sum` and `bun.lock` committed; do not add a second scanner or suppress findings without a documented exception.
+CI builds the Lean core behind the axiom gate and runs the full user-journey
+and Node E2E suites (official MCP SDK client, real NodeAgent WebSocket, restart
+persistence, signed-tombstone cleanup). Keep `bun.lock` committed; the MCP SDK
+devDependency is pinned by the lockfile.

@@ -29,6 +29,7 @@ structure Journal where
   totalBytes : Nat
   limit : Nat
   hLimitPos : 0 < limit
+deriving DecidableEq
 
 def empty (limit : Nat) (hPos : 0 < limit) : Journal :=
   ⟨[], 0, 0, 0, limit, hPos⟩

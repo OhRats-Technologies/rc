@@ -27,6 +27,7 @@
     "@xterm/xterm": "^6.0.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@types/bun": "latest",
     "typescript": "latest"
   },

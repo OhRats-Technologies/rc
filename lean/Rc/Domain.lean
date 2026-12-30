@@ -42,6 +42,7 @@ structure ProcessRow where
   state : Replay.ExecState
   exitCode : Option Int
   journal : Journal.Journal
+deriving DecidableEq
 
 structure DomainState where
   workspaces : List Workspace
@@ -49,6 +50,7 @@ structure DomainState where
   tombstones : List Tombstone
   processes : List ProcessRow
   replay : Replay.Registry
+deriving DecidableEq
 
 def DomainState.empty : DomainState :=
   ⟨[], [], [], [], Replay.Registry.empty⟩
@@ -210,6 +212,35 @@ def deleteAccount (st : DomainState) (userId : String) : DomainState :=
 def devicesForUser (st : DomainState) (userId : String) : List Device :=
   let wsIds := (st.workspaces.filter fun w => (roleIn w userId).isSome).map Workspace.id
   st.devices.filter fun d => wsIds.contains d.workspaceId
+
+/-- Pure capability gate on a device's workspace role (`Cap.leB req roleCap`). -/
+def hasDeviceCap (st : DomainState) (uid devId : String) (req : Cap) : Bool :=
+  match findDevice st devId with
+  | none => false
+  | some d =>
+      match findWorkspace st d.workspaceId with
+      | none => false
+      | some ws => (roleIn ws uid).any fun c => Cap.leB req c
+
+def isOwnerOfDevice (st : DomainState) (uid devId : String) : Bool :=
+  hasDeviceCap st uid devId Cap.owner
+
+theorem hasDeviceCap_sound {st : DomainState} {uid devId : String} {req : Cap}
+    (h : hasDeviceCap st uid devId req = true) :
+    ∃ d ws c, findDevice st devId = some d ∧ findWorkspace st d.workspaceId = some ws ∧
+      roleIn ws uid = some c ∧ Cap.leB req c = true := by
+  unfold hasDeviceCap at h
+  cases hd : findDevice st devId with
+  | none => simp [hd] at h
+  | some d =>
+      cases hw : findWorkspace st d.workspaceId with
+      | none => simp [hd, hw] at h
+      | some ws =>
+          cases hr : roleIn ws uid with
+          | none => simp [hd, hw, hr] at h
+          | some c =>
+              simp only [hd, hw, hr, Option.any_some] at h
+              exact ⟨d, ws, c, by simp, by simp [hw], by simp [hr], h⟩
 
 /-! ### Theorems -/
 

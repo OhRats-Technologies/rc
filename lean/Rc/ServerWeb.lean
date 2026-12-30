@@ -5,7 +5,7 @@ import Rc.Domain
 import Rc.OAuthMcp
 
 /-!
-# Rc.ServerWeb: Shared HTTP/JSON/Hex/OAuth-token helpers
+# Rc.ServerWeb: Shared HTTP/JSON/Hex helpers (OAuth token endpoint lives in Rc.ServerOAuth)
 -/
 namespace Rc.ServerWeb
 
@@ -28,34 +28,5 @@ def hexDecodeChars : List Char → Option (List UInt8)
 
 def hexDecode (s : String) : Option ByteArray :=
   (hexDecodeChars s.toList).map List.toByteArray
-
-def handleOAuthToken (oauthPol : OAuthMcp.OAuthPolicy) (oauth : OAuthMcp.OAuthState)
-    (now : WallMs) (freshHex : String) (body : String) :
-    OAuthMcp.OAuthState × Http.Response :=
-  match Json.parse body with
-  | none => (oauth, errJson 400 "bad_json")
-  | some j =>
-      let gt := (Json.getStr j "grant_type").getD "refresh_token"
-      if gt = "authorization_code" then
-        let code := (Json.getStr j "code").getD ""
-        let cid := (Json.getStr j "client_id").getD ""
-        let ver := (Json.getStr j "code_verifier").getD ""
-        match OAuthMcp.exchangeAuthCode oauthPol oauth now code cid ver
-            ("fam-" ++ freshHex) ("at-" ++ freshHex) ("rt-" ++ freshHex) with
-        | .error e => (oauth, errJson 400 e)
-        | .ok (o', _) =>
-            (o', Http.jsonResponse 200 (Json.stringify (.obj [
-              ("access_token", .str ("at-" ++ freshHex)),
-              ("refresh_token", .str ("rt-" ++ freshHex)),
-              ("token_type", .str "Bearer")])))
-      else
-        let refTok := (Json.getStr j "refresh_token").getD ""
-        let (o', res) := OAuthMcp.rotateRefreshWithRevoke oauthPol oauth now refTok
-          ("at-" ++ freshHex) ("rt-" ++ freshHex)
-        match res with
-        | .error e => (o', errJson 400 e)
-        | .ok _ => (o', Http.jsonResponse 200 (Json.stringify (.obj [
-            ("access_token", .str ("at-" ++ freshHex)),
-            ("refresh_token", .str ("rt-" ++ freshHex))])))
 
 end Rc.ServerWeb

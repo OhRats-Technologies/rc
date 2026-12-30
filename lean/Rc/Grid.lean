@@ -22,6 +22,25 @@ structure Grid where
   rows : Nat
   cells : Array Cell
 
+/-- Rejects C0 (`< 32`), DEL (`127`), and C1 (`128..159`) terminal control chars. -/
+def isSafeCellChar (c : Char) : Bool :=
+  let n := c.toNat
+  !(n < 32 || n == 127 || (128 ≤ n && n < 160) ||
+    (0x202A ≤ n && n ≤ 0x202E) || (0x2066 ≤ n && n ≤ 0x2069) ||
+    n == 0x200E || n == 0x200F || n == 0xFEFF || n == 0x2028 || n == 0x2029)
+
+def safeChars (s : String) : List Char := s.toList.filter isSafeCellChar
+
+theorem filtered_chars_safe (cs : List Char) :
+    ∀ c ∈ cs.filter isSafeCellChar, isSafeCellChar c = true := by
+  intro c hc
+  exact (List.mem_filter.mp hc).2
+
+theorem safeChars_all_safe (s : String) : (safeChars s).all isSafeCellChar = true := by
+  rw [List.all_eq_true]
+  intro c hc
+  exact filtered_chars_safe s.toList c hc
+
 def Grid.mkBlank (cols rows : Nat) : Grid :=
   ⟨cols, rows, Array.replicate (cols * rows) {}⟩
 
@@ -30,14 +49,58 @@ def Grid.mkFilled (cols rows : Nat) (st : Style) : Grid :=
 
 def Grid.set (g : Grid) (x y : Nat) (ch : Char) (st : Style) : Grid :=
   if x < g.cols ∧ y < g.rows then
-    let idx := y * g.cols + x
-    if h : idx < g.cells.size then { g with cells := g.cells.set idx ⟨ch, st⟩ h }
+    if isSafeCellChar ch then
+      if h : y * g.cols + x < g.cells.size then
+        { g with cells := g.cells.set (y * g.cols + x) ⟨ch, st⟩ h }
+      else g
     else g
   else g
 
+theorem Grid.set_cell_safe (g : Grid) (x y : Nat) (ch : Char) (st : Style)
+    (c : Cell) (hc : c ∈ (g.set x y ch st).cells.toList) :
+    c ∈ g.cells.toList ∨ isSafeCellChar c.ch = true := by
+  unfold Grid.set at hc
+  split at hc
+  · rename_i hbound
+    split at hc
+    · rename_i hsafe
+      split at hc
+      · rename_i hidx
+        simp only [Array.toList_set] at hc
+        rcases List.mem_or_eq_of_mem_set hc with h | h
+        · exact Or.inl h
+        · subst h; exact Or.inr hsafe
+      · exact Or.inl hc
+    · exact Or.inl hc
+  · exact Or.inl hc
+
 def Grid.putText (g : Grid) (x y maxW : Nat) (s : String) (st : Style) : Grid :=
-  let cs := s.toList.take maxW
-  (cs.zip (List.range cs.length)).foldl (fun acc (c, i) => acc.set (x + i) y c st) g
+  let cs := (safeChars s).take maxW
+  (cs.zip (List.range cs.length)).foldl (fun acc p => acc.set (x + p.2) y p.1 st) g
+
+theorem foldl_put_cells_safe (x y : Nat) (st : Style) (pairs : List (Char × Nat)) :
+    ∀ (g : Grid), (∀ p ∈ pairs, isSafeCellChar p.1 = true) → ∀ (c : Cell),
+      c ∈ (pairs.foldl (fun acc p => acc.set (x + p.2) y p.1 st) g).cells.toList →
+      c ∈ g.cells.toList ∨ isSafeCellChar c.ch = true := by
+  induction pairs with
+  | nil => intro g _ c hc; exact Or.inl hc
+  | cons hd tl ih =>
+      intro g hp c hc
+      simp only [List.foldl_cons] at hc
+      have htl : ∀ p ∈ tl, isSafeCellChar p.1 = true :=
+        fun p hpm => hp p (List.mem_cons_of_mem _ hpm)
+      rcases ih (g.set (x + hd.2) y hd.1 st) htl c hc with h | h
+      · exact Grid.set_cell_safe g (x + hd.2) y hd.1 st c h
+      · exact Or.inr h
+
+theorem Grid.putText_cells_safe (g : Grid) (x y maxW : Nat) (s : String) (st : Style)
+    (c : Cell) (hc : c ∈ (g.putText x y maxW s st).cells.toList) :
+    c ∈ g.cells.toList ∨ isSafeCellChar c.ch = true := by
+  unfold Grid.putText at hc
+  apply foldl_put_cells_safe x y st _ g _ c hc
+  intro p hp
+  rcases p with ⟨ch, i⟩
+  exact filtered_chars_safe s.toList ch (List.mem_of_mem_take (List.of_mem_zip hp).1)
 
 /-- Write text clipped to `maxW`, appending `…` when truncated. -/
 def Grid.putEllipsis (g : Grid) (x y maxW : Nat) (s : String) (st : Style) : Grid :=

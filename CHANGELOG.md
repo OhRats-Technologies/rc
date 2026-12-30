@@ -2,6 +2,44 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.25.0] - 2026-12-30
+
+- Restore standard remote MCP: strict JSON-RPC 2.0/Streamable HTTP envelopes
+  (id echo, 202 notifications, protocol negotiation), RFC 9728 protected-resource
+  and full RFC 8414 authorization-server discovery, form-encoded OAuth 2.1/PKCE
+  token endpoint, browser consent with passkey-authorized control keys, exact
+  tool `outputSchema`s, and SDK-verified tool results. Gemini/standard MCP
+  clients can connect at `https://rc.ohrats.party/mcp` again.
+- Credential independence: session tokens, user IDs, workspace IDs, OAuth
+  codes, access/refresh tokens, and family IDs are independent CSPRNG draws
+  (previously one per-request value seeded several credentials, enabling
+  account takeover from a leaked user ID and refresh-token derivation from an
+  access token).
+- Authorization hardening: exhaustive per-route gate table, capability checks
+  on terminal/exec paths, fresh passkey step-up enforced where required,
+  API keys rejected from human-only flows, per-process ownership on the Node,
+  random process IDs, and replay-resistant PoP nonces for API keys and Nodes.
+- Node-local RC Lock enforcement: Nodes verify Owner-signed MCP grants and
+  browser control grants against their persisted local lock before executing;
+  lock syncs and 410 tombstones require the enrollment-pinned server key;
+  heartbeat/connect require signed PoP before existence answers.
+- Remove server-local command execution (`deviceId=local`) from HTTP and MCP
+  surfaces; separate stdout/stderr process pipes with non-blocking reaping.
+- QR sign-in binds polling to an initiator secret and requires confirm +
+  passkey step-up on the approving device; sessions are single-use.
+- Fail-loud durable state (v2 format, atomic 0600 writes, legacy migration),
+  strict JSON parsing (duplicate keys rejected), WebAuthn origin/RP/UV/
+  signCount verification, Secure+HSTS cookies, external `/app.js` (CSP without
+  `'unsafe-inline'` on scripts), pinned elan toolchain downloads with SHA-256
+  verification, and a signed-upgrade flow that refuses downgrades and never
+  auto-restarts the service.
+- Verification gates: axiom allowlist enforced in `build-exe.sh`, a serial
+  mutation net (`lean/scripts/mutation-test.py`), and rewritten E2E suites
+  speaking the real OAuth/MCP protocols (official MCP SDK client, real
+  NodeAgent WebSocket, restart persistence, signed-tombstone cleanup).
+  Explicitly not yet wired: the encrypted browser control pipe (terminal
+  relays plaintext over TLS through the hosted server) — see `SECURITY.md`.
+
 ## [0.20.24] - 2026-12-28
 
 - Allow same-origin HTML form submissions carrying `Sec-Fetch-Site: same-origin`

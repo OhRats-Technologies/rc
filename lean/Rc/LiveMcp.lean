@@ -1,208 +1,276 @@
 import Rc.FFI
 import Rc.RealFFI
 import Rc.Core
-import Rc.Prog
 import Rc.Replay
 import Rc.Journal
 import Rc.Json
 import Rc.Exec
 import Rc.WebAuthn
 
-/-!
-# Rc.LiveMcp: Real live process execution for MCP & HTTP process endpoints
-
-Zero placeholders: every MCP tool executes against real OS process trees via
-`Replay.startProg` + `Prog.interpIO` (`Exec.execOpIO`) and `Rc.Journal`:
-- `process_run`    → causal claim + spawn, optional `idempotency_key` (at-most-once)
-                     and optional `wait_ms` (single-round-trip output/exit capture)
-- `process_status` → non-blocking pipe drain into `Journal` + reap on EOF + `Journal.read`
-- `process_input`  → exact bytes via `writeStdin` (no implicit newline) or EOF via `closeFd`
-- `process_cancel` → `INT`/`TERM`/`KILL` via `signalTree`
-- `image_view`     → path-confined file read + magic-byte MIME + MCP `content: [{type:"image"}]`
--/
+/-! # Rc.LiveMcp: Node-local managed process engine (owned processes)
+Runs on Nodes/local CLI, never the hosted server for remote requests: owner+device
+scoped procs, random `proc-` ids, separate stdout/stderr pipes into a bounded
+`Rc.Journal`, replay claim persisted (`Exec.persistAtomic`) before spawn. -/
 namespace Rc.LiveMcp
+
+structure ProcOwner where
+  userId : String
+  clientId : String
+  grantId : String
+deriving DecidableEq
 
 structure LiveProc where
   id : String
   deviceId : String
-  command : String
-  idempotencyKey : Option String
-  handle : Prog.ProcHandle
+  owner : ProcOwner
+  argv : List String
+  pid : UInt32
+  inFd : Option UInt32
+  outFd : UInt32
+  errFd : Option UInt32
   journal : Journal.Journal
   state : Replay.ExecState
   exitCode : Option Int
+  signalName : Option String
+  idemKey : Option String
+  frameNonces : List String
+deriving DecidableEq
 
 structure ProcEnv where
   stateDir : String
-  assetsDir : String
   journalLimit : Nat
   hLim : 0 < journalLimit
   readChunk : Nat
   regRef : IO.Ref Replay.Registry
   procsRef : IO.Ref (List LiveProc)
 
+def ownsProc (p : LiveProc) (o : ProcOwner) (deviceId : String) : Bool :=
+  decide (p.owner = o ∧ p.deviceId = deviceId)
+
+def signalNameOf (code : Int) : String :=
+  match code with | -2 => "INT" | -15 => "TERM" | -9 => "KILL" | _ => "TERM"
+
+def stateStr : Replay.ExecState → String
+  | .starting => "starting" | .running => "running"
+  | .exited => "exited" | .lost => "lost"
+
+def closeProcFds (p : LiveProc) : IO Unit := do
+  if p.outFd != 0 then let _ ← RealFFI.fdClose p.outFd
+  else pure ()
+  match p.errFd with | some fd => let _ ← RealFFI.fdClose fd; pure () | none => pure ()
+  match p.inFd with | some fd => let _ ← RealFFI.fdClose fd; pure () | none => pure ()
+
+private def isTerminal (p : LiveProc) : Bool :=
+  p.exitCode.isSome || p.signalName.isSome || p.state == .exited || p.state == .lost
+
+private def drainFd (readChunk : Nat) (fd : UInt32) (s : Stream2) (j : Journal.Journal) :
+    IO (Journal.Journal × Bool) := do
+  match ← RealFFI.pollFd fd 0 with
+  | some true =>
+      match ← RealFFI.socketRead fd readChunk.toUInt32 with
+      | some bs =>
+          if bs.size == 0 then pure (j, false) else pure (Journal.append j s bs, true)
+      | none => pure (j, false)
+  | _ => pure (j, false)
+
+private def drainBoth (env : ProcEnv) (p : LiveProc) : IO (LiveProc × Bool) := do
+  let (j1, r1) ← if p.outFd == 0 then pure (p.journal, false)
+    else drainFd env.readChunk p.outFd .stdout p.journal
+  let (j2, r2) ← match p.errFd with
+    | none => pure (j1, false) | some fd => drainFd env.readChunk fd .stderr j1
+  pure ({ p with journal := j2 }, r1 || r2)
+
+private def closeZero (p : LiveProc) : IO LiveProc := do
+  closeProcFds p
+  pure { p with outFd := 0, errFd := none, inFd := none, pid := 0 }
+
+/-- Non-blocking drain; `processTryWait` reaps but does not close pipes, so fds
+stay open until terminal and a drain round reads nothing, then close+zero. -/
 def drainProc (env : ProcEnv) (p : LiveProc) : IO LiveProc := do
-  match p.state with
-  | .starting | .running =>
-      match ← RealFFI.pollFd p.handle.outFd 0 with
-      | some true =>
-          match ← RealFFI.socketRead p.handle.outFd env.readChunk.toUInt32 with
-          | none =>
-              match ← RealFFI.processWait p.handle.pid with
-              | some code => pure { p with state := .exited, exitCode := some code.toInt }
-              | none => pure { p with state := .lost }
-          | some bs =>
-              if bs.size == 0 then
-                match ← RealFFI.processWait p.handle.pid with
-                | some code => pure { p with state := .exited, exitCode := some code.toInt }
-                | none => pure { p with state := .lost }
-              else
-                pure { p with state := .running, journal := Journal.append p.journal .stdout bs }
-      | _ => pure p
-  | _ => pure p
+  if p.outFd == 0 && p.errFd.isNone then pure p
+  else do
+    let (p1, readAny) ← drainBoth env p
+    if isTerminal p1 then
+      if readAny then pure p1 else closeZero p1
+    else do
+      match ← RealFFI.processTryWait p.pid with
+      | none => pure p1
+      | some code => do
+          let ci := code.toInt
+          let p2 : LiveProc := if 0 ≤ ci then { p1 with state := .exited, exitCode := some ci }
+            else { p1 with state := .exited, signalName := some (signalNameOf ci) }
+          let (p3, read2) ← drainBoth env p2
+          if read2 then pure p3 else closeZero p3
+
+/-- Bounded retention: keep every non-terminal process plus the newest 100 terminal ones. -/
+private def pruneTerminal (ps : List LiveProc) : List LiveProc :=
+  let rec go (acc : List LiveProc) (termLeft : Nat) : List LiveProc → List LiveProc
+    | [] => acc.reverse
+    | p :: rest =>
+        if isTerminal p then
+          if termLeft == 0 then go acc 0 rest else go (p :: acc) (termLeft - 1) rest
+        else go (p :: acc) termLeft rest
+  go [] 100 ps
 
 def drainAll (env : ProcEnv) : IO Unit := do
   let ps ← env.procsRef.get
-  let ps' ← ps.mapM (drainProc env)
-  env.procsRef.set ps'
+  env.procsRef.set (pruneTerminal (← ps.mapM (drainProc env)))
 
-def stateStr : Replay.ExecState → String
-  | .starting => "starting" | .running => "running" | .exited => "exited" | .lost => "lost"
-
-def runProcess (env : ProcEnv) (deviceId : String) (argv : List String)
-    (cwd : String) (idemKey : Option String := none) : IO (Except String LiveProc) := do
-  if let some k := idemKey then
-    if !k.isEmpty then
-      let ps ← env.procsRef.get
-      if let some existing := ps.find? fun p => decide (p.idempotencyKey = some k) then
-        return .ok existing
+def runProcessOwned (env : ProcEnv) (owner : ProcOwner) (deviceId : String)
+    (argv : List String) (cwd : String) (idemKey : Option String) : IO (Except String LiveProc) := do
   if argv.isEmpty then pure (.error "empty_argv")
+  else if deviceId.isEmpty then pure (.error "empty_device_id")
   else do
-    let now ← FFI.nowMs
-    let reg ← env.regRef.get
-    let seq := max 1 (max now (Replay.watermarkOf reg.watermarks "mcp" + 1))
-    let plan : Prog.SpawnPlan := ⟨argv, cwd, [], none⟩
-    let exec : ∀ {β : Type}, Prog.Op β → IO β := Exec.execOpIO env.stateDir
-    match ← Prog.interpIO exec (Replay.startProg reg "mcp" seq plan) with
-    | .error msg => pure (.error msg)
-    | .ok (reg', h) => do
-        env.regRef.set reg'
-        let id := Replay.execIdOf "mcp" seq
-        let cmd := String.intercalate " " argv
-        let kNorm := idemKey.bind fun s => if s.isEmpty then none else some s
-        let lp : LiveProc := ⟨id, deviceId, cmd, kNorm, h, Journal.empty env.journalLimit env.hLim, .running, none⟩
-        env.procsRef.modify (lp :: ·)
-        pure (.ok lp)
+    let kNorm := idemKey.bind fun s => if s.isEmpty then none else some s
+    let existing ←
+      match kNorm with
+      | none => pure none
+      | some k => do
+          let ps ← env.procsRef.get
+          pure (ps.find? fun p => ownsProc p owner deviceId && p.idemKey == some k)
+    match existing with
+    | some p => pure (.ok p)
+    | none => do
+        let reg ← env.regRef.get
+        let now ← FFI.nowMs
+        let seq := max 1 (max now (Replay.watermarkOf reg.watermarks owner.grantId + 1))
+        let execId := "proc-" ++ hexEncode (← FFI.freshBytes 16)
+        let persisted ← Exec.persistAtomic env.stateDir "replay" execId (Replay.encodeDelta owner.grantId seq)
+        if !persisted then pure (.error "persist_failed")
+        else do
+          match ← RealFFI.osSpawn argv.toArray cwd #[] with
+          | none => pure (.error "spawn_failed")
+          | some pid => do
+              match ← RealFFI.osStdoutFd pid with
+              | none => do
+                  let _ ← RealFFI.killGroup pid 9
+                  pure (.error "spawn_failed")
+              | some outFd => do
+                  let errFd ← RealFFI.osStderrFd pid
+                  let inFd ← RealFFI.osStdinFd pid
+                  env.regRef.set { reg with watermarks := Replay.setWatermark reg.watermarks owner.grantId seq }
+                  let lp : LiveProc := ⟨execId, deviceId, owner, argv, pid, inFd, outFd, errFd,
+                    Journal.empty env.journalLimit env.hLim, .running, none, none, kNorm, []⟩
+                  env.procsRef.modify fun xs => pruneTerminal (lp :: xs)
+                  pure (.ok lp)
 
-def waitForProc (env : ProcEnv) (execId : String) (waitMs : Nat) : IO Unit := do
+private def findOwned (env : ProcEnv) (o : ProcOwner) (deviceId procId : String) : IO (Option LiveProc) := do
+  let ps ← env.procsRef.get
+  pure (ps.find? fun p => ownsProc p o deviceId && decide (p.id = procId))
+
+private def recordNonce (env : ProcEnv) (procId nonce : String) : IO Unit :=
+  env.procsRef.modify fun xs => xs.map fun x =>
+    if x.id = procId then { x with frameNonces := nonce :: x.frameNonces } else x
+
+def waitForProc (env : ProcEnv) (o : ProcOwner) (deviceId procId : String)
+    (waitMs : Nat) : IO Unit := do
   if waitMs == 0 then pure ()
-  else
+  else do
     let start ← FFI.nowMs
     let rec loop (fuel : Nat) : IO Unit := do
       match fuel with
       | 0 => pure ()
-      | f + 1 =>
+      | f + 1 => do
           drainAll env
-          let ps ← env.procsRef.get
-          match ps.find? fun p => decide (p.id = execId) with
+          match ← findOwned env o deviceId procId with
           | none => pure ()
           | some p =>
-              if p.state == .exited || p.state == .lost then pure ()
-              else
+              if isTerminal p then pure ()
+              else do
                 let now ← FFI.nowMs
                 if now - start ≥ waitMs then pure ()
-                else
-                  let _ ← RealFFI.pollFd p.handle.outFd 10
+                else do
+                  let _ ← RealFFI.sleepMs 10
                   loop f
     loop (waitMs / 10 + 1)
 
 def formatStatusObj (p : LiveProc) (cursor maxBytes : Nat) : Json.Value :=
-  let rr := Journal.read p.journal cursor (max 1 maxBytes)
+  let rr := Journal.read p.journal cursor maxBytes
   let chunkVals := rr.chunks.map fun c =>
     let streamName := match c.stream with | .stdout => "stdout" | .stderr => "stderr"
     match String.fromUTF8? c.data with
-    | some s => Json.Value.obj [("stream", .str streamName), ("encoding", .str "text"), ("data", .str s)]
-    | none => Json.Value.obj [("stream", .str streamName), ("encoding", .str "base64"),
+    | some s => Json.Value.obj [("stream", .str streamName), ("cursor", .num c.lo),
+        ("encoding", .str "text"), ("data", .str s)]
+    | none => Json.Value.obj [("stream", .str streamName), ("cursor", .num c.lo),
+        ("encoding", .str "base64"),
         ("data", .str (WebAuthn.encodeBase64Std c.data))]
-  let ecVal := match p.exitCode with | none => Json.Value.null | some c => .num c
-  Json.Value.obj [
-    ("id", .str p.id),
-    ("deviceId", .str p.deviceId),
-    ("pid", .num p.handle.pid.toNat),
-    ("state", .str (stateStr p.state)),
-    ("exitCode", ecVal),
-    ("chunks", .arr chunkVals),
-    ("nextCursor", .num rr.nextCursor),
-    ("more", .bool rr.more),
-    ("truncatedBefore", .num rr.truncatedBefore) ]
+  let base : List (String × Json.Value) := [("processId", .str p.id), ("deviceId", .str p.deviceId),
+    ("status", .str (stateStr p.state)), ("chunks", .arr chunkVals), ("nextCursor", .num rr.nextCursor),
+    ("outputPending", .bool rr.more), ("truncatedBeforeCursor", .num rr.truncatedBefore) ]
+  let withExit := match p.exitCode with | none => base | some c => base ++ [("exitCode", .num c)]
+  match p.signalName with | none => .obj withExit | some s => .obj (withExit ++ [("signal", .str s)])
 
-def readStatusJson (env : ProcEnv) (execId : String) (cursor maxBytes : Nat) : IO (Option String) := do
+def readStatusOwned (env : ProcEnv) (o : ProcOwner) (deviceId procId : String)
+    (cursor maxBytes : Nat) : IO (Except String Json.Value) := do
   drainAll env
-  let ps ← env.procsRef.get
-  match ps.find? fun p => decide (p.id = execId) with
-  | none => pure none
-  | some p =>
-      pure (some (Json.stringify (.obj [("jsonrpc", .str "2.0"), ("result", formatStatusObj p cursor maxBytes)])))
-
-def writeInput (env : ProcEnv) (execId : String) (data : String) (eof : Bool) : IO (Except String Unit) := do
-  let ps ← env.procsRef.get
-  match ps.find? fun p => decide (p.id = execId) with
+  match ← findOwned env o deviceId procId with
   | none => pure (.error "unknown_process")
-  | some p =>
-      let exec : ∀ {β : Type}, Prog.Op β → IO β := Exec.execOpIO env.stateDir
-      if !data.isEmpty then
-        let ok ← Prog.interpIO exec (Prog.act (.writeStdin p.handle data.toUTF8))
-        if !ok then return .error "write_failed"
-      if eof then
-        match p.handle.inFd with
-        | some fd =>
-            let _ ← Prog.interpIO exec (Prog.act (.closeFd fd))
-            env.procsRef.modify fun xs => xs.map fun x =>
-              if x.id = execId then { x with handle := { x.handle with inFd := none } } else x
-        | none => pure ()
-      pure (.ok ())
+  | some p => pure (.ok (formatStatusObj p cursor maxBytes))
 
-def cancelProc (env : ProcEnv) (execId sigName : String) : IO (Except String Unit) := do
+def writeInputOwned (env : ProcEnv) (o : ProcOwner) (deviceId procId : String)
+    (data : ByteArray) (eof : Bool) (nonce : String) : IO (Except String Nat) := do
+  match ← findOwned env o deviceId procId with
+  | none => pure (.error "unknown_process")
+  | some p => do
+      if nonce.isEmpty || p.frameNonces.contains nonce then
+        pure (.error "replayed_frame")
+      else do
+        recordNonce env procId nonce
+        if data.size == 0 && !eof then pure (.error "empty_input")
+        else if data.size != 0 && p.inFd.isNone then pure (.error "stdin_closed")
+        else do
+          let ok ←
+            match p.inFd with
+            | none => pure true
+            | some fd =>
+                if data.size == 0 then pure true else RealFFI.socketWrite fd data
+          if !ok then pure (.error "write_failed")
+          else do
+            if eof then
+              match p.inFd with
+              | some fd => do
+                  let _ ← RealFFI.fdClose fd
+                  env.procsRef.modify fun xs => xs.map fun x =>
+                    if x.id = procId then { x with inFd := none } else x
+              | none => pure ()
+            else pure ()
+            pure (.ok data.size)
+
+def cancelOwned (env : ProcEnv) (o : ProcOwner) (deviceId procId sigName nonce : String) :
+    IO (Except String Unit) := do
   match Signal.parse? sigName with
   | none => pure (.error "invalid_signal")
-  | some sig =>
-      let ps ← env.procsRef.get
-      match ps.find? fun p => decide (p.id = execId) with
+  | some sig => do
+      match ← findOwned env o deviceId procId with
       | none => pure (.error "unknown_process")
-      | some p =>
-          let exec : ∀ {β : Type}, Prog.Op β → IO β := Exec.execOpIO env.stateDir
-          let ok ← Prog.interpIO exec (Prog.act (.signalTree p.handle sig))
-          if ok then pure (.ok ()) else pure (.error "signal_failed")
+      | some p => do
+          if isTerminal p then pure (.error "process_finished")
+          else if nonce.isEmpty || p.frameNonces.contains nonce then
+            pure (.error "replayed_frame")
+          else do
+            recordNonce env procId nonce
+            let ok ← RealFFI.killGroup p.pid sig.posixCode
+            if ok then pure (.ok ()) else pure (.error "signal_failed")
 
-def sniffMime (bs : ByteArray) : String :=
-  if bs.size ≥ 4 && bs.data.getD 0 0 == 0x89 && bs.data.getD 1 0 == 0x50 &&
-     bs.data.getD 2 0 == 0x4e && bs.data.getD 3 0 == 0x47 then "image/png"
-  else if bs.size ≥ 3 && bs.data.getD 0 0 == 0xff && bs.data.getD 1 0 == 0xd8 &&
-          bs.data.getD 2 0 == 0xff then "image/jpeg"
-  else if bs.size ≥ 4 && bs.data.getD 0 0 == 0x47 && bs.data.getD 1 0 == 0x49 &&
-          bs.data.getD 2 0 == 0x46 && bs.data.getD 3 0 == 0x38 then "image/gif"
-  else if bs.size ≥ 12 && bs.data.getD 0 0 == 0x52 && bs.data.getD 1 0 == 0x49 &&
-          bs.data.getD 8 0 == 0x57 && bs.data.getD 9 0 == 0x45 then "image/webp"
-  else "application/octet-stream"
+theorem ownsProc_refl (p : LiveProc) :
+    ownsProc p p.owner p.deviceId = true := by
+  simp [ownsProc]
 
-def viewImage (env : ProcEnv) (relPath : String) : IO (Except String String) := do
-  if relPath.isEmpty || relPath.startsWith "/" || relPath.toList.contains '\\' ||
-     (relPath.splitOn "/").any (fun s => s == ".." || s == "." || s.isEmpty) then
-    pure (.error "invalid_path")
-  else
-    try
-      let bs ← IO.FS.readBinFile (env.assetsDir ++ "/" ++ relPath)
-      let mime := sniffMime bs
-      if mime == "application/octet-stream" then return .error "unsupported_image_format"
-      let b64 := WebAuthn.encodeBase64Std bs
-      let mime := sniffMime bs
-      let res := Json.Value.obj [
-        ("content", .arr [.obj [("type", .str "image"), ("data", .str b64), ("mimeType", .str mime)]]),
-        ("path", .str relPath),
-        ("bytes", .num bs.size),
-        ("mimeType", .str mime),
-        ("base64", .str b64) ]
-      pure (.ok (Json.stringify (.obj [("jsonrpc", .str "2.0"), ("result", res)])))
-    catch _ => pure (.error "not_found")
+theorem ownsProc_wrong_user_false {p : LiveProc} {o : ProcOwner} {d : String}
+    (h : p.owner.userId ≠ o.userId) : ownsProc p o d = false := by
+  unfold ownsProc
+  rw [decide_eq_false_iff_not]
+  rintro ⟨h1, -⟩
+  exact h (congrArg ProcOwner.userId h1)
+
+theorem formatStatusObj_fields (p : LiveProc) (cursor maxBytes : Nat) :
+    Json.getStr (formatStatusObj p cursor maxBytes) "processId" = some p.id ∧
+    Json.getStr (formatStatusObj p cursor maxBytes) "deviceId" = some p.deviceId ∧
+    Json.getStr (formatStatusObj p cursor maxBytes) "status" =
+      some (stateStr p.state) := by
+  cases h1 : p.exitCode <;> cases h2 : p.signalName <;>
+    simp [formatStatusObj, h1, h2, Json.getStr, Json.lookup]
+
+theorem signalNameOf_term : signalNameOf (-15) = "TERM" := rfl
 
 end Rc.LiveMcp

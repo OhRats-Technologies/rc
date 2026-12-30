@@ -1,5 +1,6 @@
 import Rc.FFI
 import Rc.Core
+import Rc.WebAuthn
 
 /-!
 # Rc.Lock: Self-contained RC Lock authority (replaces LockAuthority + ValidatedLock + PubkeyJoin)
@@ -50,11 +51,15 @@ def sortedStrs : List String → Bool
 /-- Architectural key/hash length: 32 bytes (Ed25519 pubkey & SHA-256 digest). -/
 def hashBytes : Nat := 32
 
+/-- Valid credential pubkey: Ed25519 (32 bytes) or P-256 uncompressed point (65 bytes, `0x04` prefix). -/
+def validCredPubkey (pk : ByteArray) : Bool :=
+  pk.size = 32 || (pk.size = 65 && pk.data.getD 0 0 = 0x04)
+
 def validSnapshot (s : Snapshot) : Bool :=
   decide (s.v = 1) && decide (0 < s.workspaceId.length) &&
   s.members.all (fun m =>
     decide (0 < m.user.length) &&
-    m.creds.all (fun c => decide (0 < c.1.length ∧ c.2.size = hashBytes))) &&
+    m.creds.all (fun c => decide (0 < c.1.length) && validCredPubkey c.2)) &&
   s.devices.all (fun d => decide (0 < d.length)) &&
   s.apiKeys.all (fun k => decide (0 < k.id.length ∧ k.pubkey.size = hashBytes)) &&
   s.mcpHashes.all (fun p => decide (p.2.size = hashBytes)) &&
@@ -135,7 +140,19 @@ structure Transition where
   signerUser : String
   signerCredId : String
   sig : ByteArray
+  authData : ByteArray
+  clientDataJson : ByteArray
 deriving DecidableEq
+
+def transitionChallenge (gen : Nat) (prevHash nextHash : ByteArray) : ByteArray :=
+  FFI.sha256 (transitionPayload gen prevHash nextHash)
+
+def verifyTransitionSig (origin rpId : String) (cur : Snapshot) (t : Transition) (gen : Nat) (pk : ByteArray) : Bool :=
+  if !t.authData.isEmpty then
+    WebAuthn.verifyAssertionFull { rpId := rpId, origin := origin } pk
+      (transitionChallenge gen (hash cur) (hash t.next)) t.authData t.clientDataJson t.sig
+  else
+    pk.size = 32 && FFI.ed25519Verify pk (transitionPayload gen (hash cur) (hash t.next)) t.sig
 
 inductive Rejection where
   | alreadyInitialized | notInitialized | corruptLock | invalidSnapshot
@@ -158,7 +175,8 @@ def initializeLock (selfDevice : String) (st : LockState) (s : Snapshot)
       else .ok (.locked vs origin rpId 0)
 
 /-- Signed transition: verifies signer is an owner in `cur` AND `next`,
-resolves the signing key *from `cur`*, and verifies Ed25519 over the tagged
+resolves the signing key *from `cur`*, and verifies the transition signature
+(WebAuthn assertion when `authData` present, else Ed25519) over the tagged
 transition payload. Generation increments by 1 (unbounded `Nat`). -/
 def applyTransition (st : LockState) (t : Transition) : Except Rejection LockState :=
   match st with
@@ -175,7 +193,7 @@ def applyTransition (st : LockState) (t : Transition) : Except Rejection LockSta
         else match ownerCredPubkey cur.val t.signerUser t.signerCredId with
           | none => .error .badSignature
           | some pk =>
-            if FFI.ed25519Verify pk (transitionPayload g (hash cur.val) (hash t.next)) t.sig then
+            if verifyTransitionSig origin rpId cur.val t g pk then
               .ok (.locked nextVs origin rpId (g + 1))
             else .error .badSignature
 
@@ -205,7 +223,7 @@ theorem applyTransition_ok_facts {cur nextVs : ValidSnapshot} {origin origin' rp
     isOwner cur.val t.signerUser = true ∧
     isOwner t.next t.signerUser = true ∧
     ∃ pk, ownerCredPubkey cur.val t.signerUser t.signerCredId = some pk ∧
-      FFI.ed25519Verify pk (transitionPayload g (hash cur.val) (hash t.next)) t.sig = true := by
+      verifyTransitionSig origin rpId cur.val t g pk = true := by
   simp only [applyTransition] at h
   by_cases hws : t.next.workspaceId ≠ cur.val.workspaceId
   · simp [hws] at h
@@ -226,13 +244,19 @@ theorem applyTransition_ok_facts {cur nextVs : ValidSnapshot} {origin origin' rp
       · cases hpk : ownerCredPubkey cur.val t.signerUser t.signerCredId with
         | none => simp [hws, hprev, hmk, ho1, ho2, hpk] at h
         | some pk =>
-          by_cases hsig : FFI.ed25519Verify pk (transitionPayload g (hash cur.val) (hash t.next)) t.sig = true
+          by_cases hsig : verifyTransitionSig origin rpId cur.val t g pk = true
           · simp [hws, hprev, hmk, ho1, ho2, hpk, hsig] at h
             obtain ⟨rfl, rfl, rfl, rfl⟩ := h
             exact ⟨hnval, hws', hprev', rfl, rfl, rfl, ho1, ho2, pk, rfl, hsig⟩
           · simp [hws, hprev, hmk, ho1, ho2, hpk, hsig] at h
       · simp [hws, hprev, hmk, ho1, ho2] at h
     · simp [hws, hprev, hmk, ho1] at h
+
+theorem passkey_transition_requires_assertion {origin rpId : String} {cur : Snapshot}
+    {t : Transition} {gen : Nat} {pk : ByteArray}
+    (hempty : t.authData.isEmpty = true) (hsize : pk.size = 65) :
+    verifyTransitionSig origin rpId cur t gen pk = false := by
+  simp [verifyTransitionSig, hempty, hsize]
 
 theorem generation_monotone {cur nextVs : ValidSnapshot} {o o' r r' : String}
     {g g' : Nat} {t : Transition}

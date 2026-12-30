@@ -7,28 +7,31 @@ import Rc.HttpClient
 import Rc.WsRelay
 import Rc.Enrollment
 import Rc.NodeClient
+import Rc.Auth
+import Rc.Permit
+import Rc.LiveMcp
+import Rc.NodeLockStore
+import Rc.NodeFrames
+import Rc.NonceStore
 
 /-!
 # Rc.NodeAgent: Multi-uplink Ed25519-authenticated TLS/WS Node agent (`rc run`)
 
-Connects an enrolled computer simultaneously to every paired RC server/account
-in `~/.config/rc/enrollment.json`, bridging interactive PTY terminals and
-exact-argv remote commands, and removing only the revoked uplink on HTTP 410.
+Transport + supervision only; verified frame handling lives in `Rc.NodeFrames`.
 -/
 namespace Rc.NodeAgent
 
-def hexDecode (s : String) : Option ByteArray :=
-  let cs := s.toList
-  if cs.length % 2 != 0 then none
-  else
-    let rec go : List Char → List UInt8 → Option ByteArray
-      | [], acc => some acc.reverse.toByteArray
-      | a :: b :: rest, acc =>
-          match Json.hexDigitVal a, Json.hexDigitVal b with
-          | some x, some y => go rest ((x * 16 + y).toUInt8 :: acc)
-          | _, _ => none
-      | _, _ => none
-    go cs []
+open Rc.NodeFrames
+
+def hexDecode (s : String) : Option ByteArray := GrantWire.hexDecode s
+
+def clockSkewMs : IO Nat := do
+  match ← IO.getEnv "RC_CLOCK_SKEW_MS" with
+  | some s =>
+      let ds := s.toList.filter (fun c => '0' ≤ c && c ≤ '9')
+      if ds.isEmpty then pure 60000
+      else pure (ds.foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) 0)
+  | none => pure 60000
 
 def popHeaders (e : Enrollment.Entry) : IO String := do
   match hexDecode e.privKeyHex with
@@ -37,8 +40,7 @@ def popHeaders (e : Enrollment.Entry) : IO String := do
         let ts ← FFI.nowMs
         let nonce := hexEncode (← FFI.freshBytes 16)
         let path := s!"/api/v1/node/connect/{e.deviceId}"
-        let bodyHash := hexEncode (FFI.sha256 ByteArray.empty)
-        let msg := s!"GET\n{path}\n{ts}\n{nonce}\n{bodyHash}".toUTF8
+        let msg := Auth.apiPopPayload "GET" path ⟨ts⟩ nonce ByteArray.empty
         match FFI.ed25519Sign seed msg with
         | some sig =>
             return s!"X-RC-Timestamp: {ts}\r\nX-RC-Nonce: {nonce}\r\nX-RC-Signature: {hexEncode sig}\r\n"
@@ -67,6 +69,19 @@ def readHttpHeader (h : UInt32) : IO (Option (String × ByteArray)) := do
                 | none => pure none
             | _ => pure none
   go ByteArray.empty 32
+
+private def headerVal (hdr name : String) : Option String :=
+  (hdr.splitOn "\r\n").findSome? fun line =>
+    match line.splitOn ":" with
+    | k :: vs => if Http.asciiLower (Http.trimWs k) == name then some (Http.trimWs (String.intercalate ":" vs)) else none
+    | _ => none
+
+/-- A 410 is honored only with a valid tombstone signature from the pinned server key. -/
+def tombstoneSigOk (e : Enrollment.Entry) (hdr : String) : Bool :=
+  match hexDecode e.serverPubkeyHex, (headerVal hdr "x-rc-tombstone-sig").bind hexDecode with
+  | some pk, some sig =>
+      pk.size = 32 && FFI.ed25519Verify pk (Permit.tombstoneBytes e.deviceId) sig
+  | _, _ => false
 
 def connectWs (e : Enrollment.Entry) : IO (Except String (UInt32 × ByteArray)) := do
   match HttpClient.parseUrl e.url with
@@ -103,100 +118,35 @@ def connectWs (e : Enrollment.Entry) : IO (Except String (UInt32 × ByteArray)) 
                 if acceptOk then pure (.ok (h, rest))
                 else let _ ← RealFFI.tlsClose h; pure (.error "invalid Sec-WebSocket-Accept")
               else if (statusLine.splitOn " 410 ").length ≥ 2 then
-                let _ ← RealFFI.tlsClose h; pure (.error "revoked")
+                let _ ← RealFFI.tlsClose h
+                if tombstoneSigOk e hdr then pure (.error "revoked")
+                else pure (.error "revoked_unverified_410_ignored")
               else
                 let _ ← RealFFI.tlsClose h; pure (.error s!"upgrade rejected: {statusLine}")
 
-structure ActivePty where
-  pid : UInt32
-  fd : UInt32
-
-def closePty (p : ActivePty) : IO Unit := do
-  let _ ← RealFFI.killGroup p.pid 9
-  let _ ← RealFFI.processWait p.pid
-
-def spawnShellPty : IO (Option ActivePty) := do
-  let shell := (← IO.getEnv "SHELL").getD "/bin/sh"
-  let sh := if shell.isEmpty then "/bin/sh" else shell
-  match ← RealFFI.osSpawnPty #[sh] "" #["TERM=xterm-256color"] 80 24 with
-  | none => pure none
-  | some pid =>
-      match ← RealFFI.osPtyFd pid with
-      | none => let _ ← RealFFI.killGroup pid 9; let _ ← RealFFI.processWait pid; pure none
-      | some fd => pure (some ⟨pid, fd⟩)
-
-def ensurePty (ptyRef : IO.Ref (Option ActivePty)) : IO (Option ActivePty) := do
-  match ← ptyRef.get with
-  | some p => pure (some p)
-  | none => let p? ← spawnShellPty; ptyRef.set p?; pure p?
-
-def runExactArgv (argv : List String) (cwd : String) : IO (Int × String) := do
-  if argv.isEmpty then return (-1, "")
-  match ← RealFFI.osSpawn argv.toArray cwd #[] with
-  | none => pure (-1, "spawn_failed")
-  | some pid =>
-      let mut out := ByteArray.empty
-      if let some fd ← RealFFI.osStdoutFd pid then
-        let rec drain (n : Nat) (acc : ByteArray) : IO ByteArray := do
-          match n with
-          | 0 => pure acc
-          | k + 1 =>
-              match ← RealFFI.pollFd fd 10000 with
-              | some true =>
-                  match ← RealFFI.socketRead fd 16384 with
-                  | some bs => if bs.size == 0 then pure acc else drain k (acc ++ bs)
-                  | none => pure acc
-              | _ => pure acc
-        out ← drain 256 ByteArray.empty
-      let code := (← RealFFI.processWait pid).map (fun c => (c.toInt : Int)) |>.getD (-1)
-      pure (code, (String.fromUTF8? out).getD "")
-
-def handleTextMsg (h : UInt32) (ptyRef : IO.Ref (Option ActivePty)) (txt : String) : IO Unit := do
-  match Json.parse txt with
-  | none => pure ()
-  | some j =>
-      match (Json.getStr j "type").getD "" with
-      | "term.open" => let _ ← ensurePty ptyRef
-      | "term.close" =>
-          if let some p ← ptyRef.get then closePty p; ptyRef.set none
-      | "input" =>
-          let data := (Json.getStr j "data").getD ""
-          if !data.isEmpty then
-            if let some p ← ensurePty ptyRef then let _ ← RealFFI.socketWrite p.fd data.toUTF8
-      | "resize" =>
-          if let some p ← ptyRef.get then
-            let cols := (Json.getNat j "cols").getD 80
-            let rows := (Json.getNat j "rows").getD 24
-            if cols > 0 && rows > 0 then let _ ← RealFFI.ptyResize p.pid cols.toUInt32 rows.toUInt32
-      | "exec.run" =>
-          let reqId := (Json.getStr j "reqId").getD ""
-          let argv := Json.getStrs j "argv"
-          let cwd := (Json.getStr j "cwd").getD ""
-          let (code, stdout) ← runExactArgv argv cwd
-          let resp := Json.stringify (.obj [
-            ("type", .str "exec.result"), ("reqId", .str reqId),
-            ("exitCode", .num code), ("stdout", .str stdout)])
-          let _ ← sendMasked h .text resp.toUTF8
-      | _ => pure ()
-
-partial def drainFrames (h : UInt32) (ptyRef : IO.Ref (Option ActivePty))
-    (buf : ByteArray) : IO (Bool × ByteArray) := do
-  match WsRelay.decodeFrame buf with
+partial def drainFrames (ctx : NodeFrames.NodeCtx)
+    (h : UInt32) (buf : ByteArray) : IO (Bool × ByteArray) := do
+  if WsRelay.frameBufferTooLarge buf then
+    let _ ← sendMasked h .close ByteArray.empty
+    pure (false, ByteArray.empty)
+  else match WsRelay.decodeFrame buf with
   | none => pure (true, buf)
   | some (f, rem) =>
       match f.opcode with
       | .close => let _ ← sendMasked h .close ByteArray.empty; pure (false, ByteArray.empty)
       | .ping =>
           let ok ← sendMasked h .pong f.payload
-          if !ok then pure (false, ByteArray.empty) else drainFrames h ptyRef rem
-      | .pong => drainFrames h ptyRef rem
+          if !ok then pure (false, ByteArray.empty) else drainFrames ctx h rem
+      | .pong => drainFrames ctx h rem
       | .text | .binary =>
-          handleTextMsg h ptyRef ((String.fromUTF8? f.payload).getD "")
-          drainFrames h ptyRef rem
-      | _ => drainFrames h ptyRef rem
+          NodeFrames.handleTextMsg ctx h ((String.fromUTF8? f.payload).getD "")
+          drainFrames ctx h rem
+      | _ => drainFrames ctx h rem
 
-partial def bridgeLoop (h : UInt32) (ptyRef : IO.Ref (Option ActivePty)) (buf : ByteArray) : IO Unit := do
-  let (alive, buf) ← drainFrames h ptyRef buf
+partial def bridgeLoop (ctx : NodeFrames.NodeCtx)
+    (h : UInt32) (buf : ByteArray) : IO Unit := do
+  let ptyRef := ctx.2.2.2.1
+  let (alive, buf) ← drainFrames ctx h buf
   if !alive then return
   if let some p ← ptyRef.get then
     match ← RealFFI.pollFd p.fd 20 with
@@ -210,39 +160,49 @@ partial def bridgeLoop (h : UInt32) (ptyRef : IO.Ref (Option ActivePty)) (buf : 
   let pollMs : UInt32 := if (← ptyRef.get).isSome then 20 else 250
   match ← RealFFI.tlsPoll h pollMs with
   | none => return
-  | some false => bridgeLoop h ptyRef buf
+  | some false => bridgeLoop ctx h buf
   | some true =>
       match ← RealFFI.tlsRead h 32768 with
       | none => return
-      | some bs => if bs.size == 0 then return else bridgeLoop h ptyRef (buf ++ bs)
+      | some bs => if bs.size == 0 then return else bridgeLoop ctx h (buf ++ bs)
 
-partial def runLoop (e : Enrollment.Entry) (revokedFlag : IO.Ref Bool) : IO Unit := do
+partial def runLoop (e : Enrollment.Entry) (revokedFlag : IO.Ref Bool)
+    (env : LiveMcp.ProcEnv) (lockRef : LockRef) (nonceRef : IO.Ref NonceStore.Registry) : IO Unit := do
   IO.println s!"rc-node [{e.name}/{e.deviceId}]: connecting to {e.url}"
   match ← connectWs e with
   | .error "revoked" =>
-      IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: revoked (410 Gone); removing uplink"
+      IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: revoked (410 Gone, signed tombstone); removing uplink"
       revokedFlag.set true
   | .error err =>
       IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: {err}; retrying in 3s"
-      IO.sleep 3000; runLoop e revokedFlag
+      IO.sleep 3000; runLoop e revokedFlag env lockRef nonceRef
   | .ok (h, leftover) =>
       IO.println s!"rc-node [{e.name}/{e.deviceId}]: online"
       let ptyRef ← IO.mkRef (none : Option ActivePty)
-      try bridgeLoop h ptyRef leftover finally
+      let ptyGrantRef : NodeFrames.PtyGrantRef ← IO.mkRef none
+      let clk : Permit.ClockPolicy := ⟨⟨← clockSkewMs⟩⟩
+      let ctx := (e, env, lockRef, ptyRef, ptyGrantRef, clk, nonceRef)
+      try bridgeLoop ctx h leftover finally
         if let some p ← ptyRef.get then closePty p
         let _ ← RealFFI.tlsClose h
       IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: disconnected; reconnecting in 3s"
-      IO.sleep 3000; runLoop e revokedFlag
+      IO.sleep 3000; runLoop e revokedFlag env lockRef nonceRef
 
-/-- Run one concurrent dedicated task per enrolled server/account uplink.
-Each task owns its own single-writer `revokedFlag` so the supervisor thread
-processes 410 revocations serially with zero shared-ref write races. -/
 partial def runAll (es : List Enrollment.Entry) : IO UInt32 := do
   let mut items : List (Enrollment.Entry × IO.Ref Bool × IO.Ref Bool × Task (Except IO.Error Unit)) := []
   for e in es do
     let revFlag ← IO.mkRef false
     let handledFlag ← IO.mkRef false
-    let t ← IO.asTask (prio := .dedicated) (runLoop e revFlag)
+    let env ← mkProcEnv
+    let lockRef : LockRef ← IO.mkRef none
+    let nonceRef ← IO.mkRef ([] : NonceStore.Registry)
+    match NodeLockStore.lockPath (← Enrollment.configDir) e.deviceId with
+    | some path =>
+        match ← NodeLockStore.loadLock path with
+        | some loaded => lockRef.set (some loaded)
+        | none => pure ()
+    | none => pure ()
+    let t ← IO.asTask (prio := .dedicated) (runLoop e revFlag env lockRef nonceRef)
     items := (e, revFlag, handledFlag, t) :: items
   let rec supervise : IO UInt32 := do
     let mut anyAlive := false

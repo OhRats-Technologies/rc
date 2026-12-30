@@ -40,6 +40,32 @@ static inline lean_obj_res rc_u32_array(const uint32_t * vals, size_t n) {
 /* Spawn-table hook used by rc_fd_close (defined in rc_spawn.c). */
 void rc_forget_fd(int fd);
 
+/* Process/durability externs added after rc_shim.h froze (declared here
+ * to keep rc_shim.h under the 300-line gate). Pipe/master fd lifetime
+ * belongs to Lean fdClose; reaping never closes or clears pipe fds. */
+lean_obj_res rc_os_stderr_fd(uint32_t pid);
+lean_obj_res rc_process_try_wait(uint32_t pid);
+lean_obj_res rc_write_atomic_mode(lean_obj_arg dstArg, lean_obj_arg dataArg,
+                                  uint32_t modeArg, lean_obj_arg suffixArg);
+
+#if !defined(_WIN32)
+/* POSIX process-slot table lives in rc_spawn.c; rc_pty.c shares it and
+ * the pre-fork env builders through these helpers. */
+typedef struct { char * name; const char * val; int is_set; } rc_env_edit;
+rc_env_edit * rc_build_env(lean_obj_arg envAdd, size_t * nvalidOut, int * oomOut);
+void rc_free_env(rc_env_edit * edits, size_t n);
+void rc_apply_env(rc_env_edit * edits, size_t nvalid);
+#define RC_SLOT_STDIN 0
+#define RC_SLOT_STDOUT 1
+#define RC_SLOT_STDERR 2
+#define RC_SLOT_PTY 3
+int rc_slot_free_index(void); /* free slot index or -1 */
+int rc_slot_reserve(void); /* atomic reserve (pid=-2) or -1 */
+void rc_slot_release_reserved(int idx);
+void rc_slot_assign(int idx, int pid, int inFd, int outFd, int errFd, int ptyFd);
+int rc_slot_fd_get(int pid, int kind); /* raw fd or -1 */
+#endif
+
 #if defined(_WIN32)
 /* Windows shared state for rc_win32*.c: the process slot table and the
  * UTF-8->wide / cmdline / environment builders. winsock2.h MUST precede
@@ -81,7 +107,10 @@ int rc_win_resolve_pipe_fd(uint32_t fd, HANDLE *out); /* 1 = pipe synth fd */
  * (want_write -> hIn, else hOut), mirroring POSIX single-master-fd IO.
  * Returns 1 for pty slots (*out may be NULL if that end was closed). */
 int rc_win_pty_handle(uint32_t fd, int want_write, HANDLE *out);
-int rc_win_forget_pipe_fd(uint32_t fd); /* close+clear pipe end(s); 1 if found */
+/* close+clear pipe end(s) by synth fd (works after reap too, while slot
+ * hIn/hOut remain non-NULL); 1 if found. Reaped slots close hProcess (and
+ * hCon) but leave hIn/hOut to this path so Lean can drain and close them. */
+int rc_win_forget_pipe_fd(uint32_t fd);
 
 /* rc_win32_build.c */
 wchar_t *rc_win_wide(const char *utf8); /* malloc'd, caller frees; NULL on OOM/error */

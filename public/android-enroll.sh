@@ -57,10 +57,21 @@ if [ ! -x "$ROOTFS/bin/sh" ]; then
       say "RC_ANDROID_ROOTFS_URL at a Debian $RC_ARCH rootfs tarball."
       exit 1
     }
-    curl -fsSL "$ROOTFS_URL" | tar -xz -C "$ROOTFS" || {
-      say "could not fetch $ROOTFS_URL"
-      exit 1
-    }
+    if [ -n "${RC_ANDROID_ROOTFS_SHA256:-}" ]; then
+      ROOTFS_TAR=$(mktemp "${TMPDIR:-$PREFIX/tmp}/rc-rootfs.XXXXXX")
+      trap 'rm -f "$ROOTFS_TAR"' EXIT HUP INT TERM
+      curl -fsSL -o "$ROOTFS_TAR" "$ROOTFS_URL" || { say "could not fetch $ROOTFS_URL"; exit 1; }
+      if command -v sha256sum >/dev/null 2>&1; then ACTUAL_SHA=$(sha256sum "$ROOTFS_TAR" | awk '{print $1}');
+      else ACTUAL_SHA=$(shasum -a 256 "$ROOTFS_TAR" | awk '{print $1}'); fi
+      [ "$ACTUAL_SHA" = "$RC_ANDROID_ROOTFS_SHA256" ] || { say "rootfs checksum mismatch (expected $RC_ANDROID_ROOTFS_SHA256, got $ACTUAL_SHA)"; exit 1; }
+      tar -xzf "$ROOTFS_TAR" -C "$ROOTFS" || { say "could not unpack rootfs"; exit 1; }
+      rm -f "$ROOTFS_TAR"; trap - EXIT HUP INT TERM
+    else
+      curl -fsSL "$ROOTFS_URL" | tar -xz -C "$ROOTFS" || {
+        say "could not fetch $ROOTFS_URL (set RC_ANDROID_ROOTFS_SHA256 to verify)"
+        exit 1
+      }
+    fi
   fi
 fi
 
@@ -77,13 +88,91 @@ if [ ! -s "$ROOTFS/etc/ssl/certs/ca-certificates.crt" ]; then
   done
 fi
 
-if [ ! -x "$ROOTFS/root/rc" ]; then
-  say "installing rc $RC_ARCH"
-  BIN_URL="${RC_ANDROID_BIN_URL:-https://github.com/OhRats-Technologies/rc/releases/latest/download/rc-linux-$RC_ARCH.tar.gz}"
-  curl -fsSL "$BIN_URL" | tar -xz -C "$ROOTFS/root" || {
-    say "could not fetch $BIN_URL"
+# Always refresh the rc binary to the latest checksum-verified release.
+if true; then
+  # Resolve the latest release once so archive and SHA256SUMS share the same tag.
+  LATEST_URL=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
+    https://github.com/OhRats-Technologies/rc/releases/latest) || {
+    say "could not resolve latest RC release"
     exit 1
   }
+  case "$LATEST_URL" in
+    https://github.com/OhRats-Technologies/rc/releases/tag/*) ;;
+    *) say "unexpected release URL: $LATEST_URL"; exit 1 ;;
+  esac
+  TAG=${LATEST_URL##*/}
+  case "$TAG" in
+    v*.*.*) ;;
+    *) say "invalid release tag: $TAG"; exit 1 ;;
+  esac
+  case "$TAG" in
+    *[!0123456789v.]*) say "unsafe release tag: $TAG"; exit 1 ;;
+  esac
+  REL_BASE="https://github.com/OhRats-Technologies/rc/releases/download/$TAG"
+  ARCHIVE_ASSET="rc-linux-$RC_ARCH.tar.gz"
+  RAW_ASSET="rc-linux-$RC_ARCH"
+  TMP_DL=$(mktemp -d "${TMPDIR:-$PREFIX/tmp}/rc-android-dl.XXXXXX")
+  trap 'rm -rf "$TMP_DL"' EXIT HUP INT TERM
+
+  sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+      shasum -a 256 "$1" | awk '{print $1}'
+    else
+      say "sha256sum or shasum is required to verify downloads"
+      exit 1
+    fi
+  }
+
+  checksum_for() {
+    awk -v a="$1" '{
+      name = $2
+      if (substr(name, 1, 1) == "*") name = substr(name, 2)
+      if (name == a) print $1
+    }' "$2" | head -1 | tr '[:upper:]' '[:lower:]'
+  }
+
+  verify_entry() {
+    file=$1
+    asset=$2
+    [ -f "$file" ] || { say "missing downloaded file for $asset"; exit 1; }
+    expected=$(checksum_for "$asset" "$TMP_DL/SHA256SUMS")
+    case "$expected" in
+      *[!0-9a-f]*|"") say "missing or invalid SHA256SUMS entry for $asset"; exit 1 ;;
+    esac
+    [ "${#expected}" -eq 64 ] || { say "bad checksum length for $asset"; exit 1; }
+    actual=$(sha256_file "$file")
+    [ "$expected" = "$actual" ] || {
+      say "checksum mismatch for $asset (expected $expected, got $actual)"
+      exit 1
+    }
+  }
+
+  say "installing rc $RC_ARCH ($TAG, checksum-verified)"
+  curl -fsSL -o "$TMP_DL/SHA256SUMS" "$REL_BASE/SHA256SUMS" || {
+    say "could not fetch SHA256SUMS for $TAG"
+    exit 1
+  }
+  curl -fsSL -o "$TMP_DL/$ARCHIVE_ASSET" "$REL_BASE/$ARCHIVE_ASSET" || {
+    say "could not fetch $ARCHIVE_ASSET for $TAG"
+    exit 1
+  }
+  verify_entry "$TMP_DL/$ARCHIVE_ASSET" "$ARCHIVE_ASSET"
+  mkdir -p "$TMP_DL/extract"
+  tar -xzf "$TMP_DL/$ARCHIVE_ASSET" -C "$TMP_DL/extract" || {
+    say "could not extract $ARCHIVE_ASSET"
+    exit 1
+  }
+  [ -f "$TMP_DL/extract/rc" ] || { say "archive does not contain rc binary"; exit 1; }
+  if [ -n "$(checksum_for "$RAW_ASSET" "$TMP_DL/SHA256SUMS")" ]; then
+    verify_entry "$TMP_DL/extract/rc" "$RAW_ASSET"
+  fi
+  chmod 0755 "$TMP_DL/extract/rc"
+  mkdir -p "$ROOTFS/root"
+  cp "$TMP_DL/extract/rc" "$ROOTFS/root/.rc.install.tmp"
+  chmod 0755 "$ROOTFS/root/.rc.install.tmp"
+  mv -f "$ROOTFS/root/.rc.install.tmp" "$ROOTFS/root/rc"
 fi
 
 if [ -s "$ROOTFS/root/.config/rc/device.json" ]; then

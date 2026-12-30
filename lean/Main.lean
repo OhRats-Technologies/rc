@@ -11,6 +11,7 @@ import Rc.Upgrade
 import Rc.Enrollment
 import Rc.NodeClient
 import Rc.NodeAgent
+import Rc.Version
 
 /-!
 # Main: Single `rc` native binary (CLI + TUI + QR pair + daemon + `rc serve`)
@@ -20,7 +21,7 @@ environment variables) and are passed explicitly into the parametric formal core
 -/
 namespace RcMain
 
-def versionText : String := "rc-lean 0.24.0 (lean/native-runtime)"
+def versionText : String := Rc.Version.serverVersion ++ " (lean/native-runtime)"
 
 def helpText : String :=
   "rc - remote device control plane\n\n" ++
@@ -71,16 +72,8 @@ def runDoctor (stateDir : String) : IO UInt32 := do
       IO.eprintln s!"doctor: cannot stat {stateDir}"
       pure 1
 
-def runPair (urlOpt : Option String) : IO UInt32 := do
-  let baseUrl ← match urlOpt with
-    | some u => pure u
-    | none => envStr "RC_URL" Rc.NodeClient.defaultUrl
-  let edPub ← Rc.FFI.freshBytes 32
-  let xPub ← Rc.FFI.freshBytes 32
-  let nonce ← Rc.FFI.freshBytes 16
-  let uri : Rc.Qr.PairUri := ⟨baseUrl, edPub, xPub, nonce, Rc.Cap.operator⟩
-  IO.print (Rc.Qr.renderPairCard uri)
-  pure 0
+def runPair (urlOpt : Option String) : IO UInt32 :=
+  Rc.NodeClient.runPairCode urlOpt
 
 def resolveHostName : IO String := do
   match ← IO.getEnv "RC_NODE_NAME" with
@@ -132,17 +125,37 @@ def dispatch : Rc.Cli.Command → IO UInt32
       let dataDir ← envStr "RC_DATA_DIR" ".rc-data"
       let journalLim ← envNat "RC_JOURNAL_LIMIT" 262144
       let lim := max 1 journalLim
+      let allowOpenSetup := (← IO.getEnv "RC_ALLOW_OPEN_SETUP") == some "1"
+      let turnstileSecret ← IO.getEnv "RC_TURNSTILE_SECRET_KEY"
+      let turnstileSiteKey ← IO.getEnv "RC_TURNSTILE_SITE_KEY"
+      let controlKeyTtl ← envNat "RC_CONTROL_KEY_TTL_MS" 2592000000
+      let requestTtl ← envNat "RC_OAUTH_REQUEST_TTL_MS" 300000
+      let clockSkew ← envNat "RC_CLOCK_SKEW_MS" apiSkew
+      let issuer := if resUrl.endsWith "/" then (resUrl.dropEnd 1).toString else resUrl
+      if pubSignup && turnstileSecret.isNone then
+        IO.eprintln "warning: RC_PUBLIC_SIGNUP=1 without RC_TURNSTILE_SECRET_KEY; signup registration will be rejected"
       let authPol : Rc.Auth.AuthPolicy :=
-        ⟨⟨cerTtl⟩, ⟨sessTtl⟩, ⟨stepTtl⟩, ⟨apiSkew⟩, setupTok, pubSignup⟩
+        { ceremonyTtl := ⟨cerTtl⟩, sessionTtl := ⟨sessTtl⟩, stepUpTtl := ⟨stepTtl⟩,
+          apiSkew := ⟨apiSkew⟩, setupToken := setupTok, publicSignup := pubSignup,
+          allowOpenSetup := allowOpenSetup, turnstileSecret := turnstileSecret,
+          turnstileSiteKey := turnstileSiteKey, controlKeyTtl := ⟨controlKeyTtl⟩ }
       let oauthPol : Rc.OAuthMcp.OAuthPolicy :=
-        ⟨⟨cerTtl⟩, ⟨accessTtl⟩, ⟨refreshTtl⟩, resUrl⟩
-      Rc.Server.serve port maxReq cols rows dataDir nodeName publicMode authPol oauthPol lim (Nat.le_max_left 1 journalLim)
+        { codeTtl := ⟨cerTtl⟩, accessTtl := ⟨accessTtl⟩, refreshTtl := ⟨refreshTtl⟩,
+          issuer := issuer, requestTtl := ⟨requestTtl⟩,
+          lifetimes := [("1h", 3600000), ("1d", 86400000), ("7d", 604800000),
+                        ("30d", 2592000000), ("90d", 7776000000), ("180d", 15552000000),
+                        ("1y", 31536000000)],
+          defaultLifetimeLabel := "30d", maxClients := 1000 }
+      Rc.Server.serve port maxReq cols rows dataDir nodeName publicMode authPol oauthPol clockSkew lim (Nat.le_max_left 1 journalLim)
   | .execRun device argv => do
-      if let some rc ← Rc.NodeClient.runRemoteExec device argv then return rc
-      let stateDir ← resolveStateDir none
-      ensureDir stateDir
-      let readChunk ← envNat "RC_READ_CHUNK" 65536
-      Rc.Exec.runOne stateDir device argv readChunk
+      if device == "local" then do
+        let stateDir ← resolveStateDir none
+        ensureDir stateDir
+        let readChunk ← envNat "RC_READ_CHUNK" 65536
+        Rc.Exec.runOne stateDir device argv readChunk
+      else match ← Rc.NodeClient.runRemoteExec device argv with
+        | some rc => pure rc
+        | none => do IO.eprintln "rc run: not logged in (run `rc login`)"; pure 1
   | .daemon stateDirOpt => do
       let stateDir ← resolveStateDir stateDirOpt
       ensureDir stateDir

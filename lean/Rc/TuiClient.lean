@@ -101,7 +101,8 @@ def pollEnroll (base code name seedHex : String) : IO (Except String (Option Enr
               let wsId := (Json.getStr j "workspaceId").getD ""
               if devId.isEmpty then pure (.error "missing deviceId")
               else
-                let entry : Enrollment.Entry := ⟨base, devId, wsId, name, seedHex⟩
+                let srvPk := (Json.getStr j "serverPubkey").getD ""
+                let entry : Enrollment.Entry := ⟨base, devId, wsId, name, seedHex, srvPk⟩
                 let _ ← Enrollment.upsert entry
                 pure (.ok (some entry))
           | some "expired" => pure (.error "enrollment code expired")

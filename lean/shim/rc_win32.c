@@ -21,8 +21,12 @@ int rc_win_slot_find(DWORD pid) {
     return -1;
 }
 int rc_win_slot_alloc(void) {
-    for (int i = 0; i < RC_WIN_MAX_PROCS; i++)
-        if (rc_win_slots[i].pid == 0) return i;
+    for (int i = 0; i < RC_WIN_MAX_PROCS; i++) {
+        rc_win_slot *s = &rc_win_slots[i];
+        if (s->pid == 0 && s->hIn == NULL && s->hOut == NULL &&
+            s->hProcess == NULL && s->hCon == NULL)
+            return i;
+    }
     return -1;
 }
 static void rc_close_handle(HANDLE h) { if (h != NULL) CloseHandle(h); }
@@ -37,12 +41,15 @@ void rc_win_slot_release(int idx) {
 uint32_t rc_win_pipe_fd(int slot, int which) {
     return RC_WIN_PIPE_BASE + (uint32_t)slot * 2u + (uint32_t)which;
 }
+/* Synth pipe fds stay valid for IO/close until their handles are closed
+ * via rc_win_forget_pipe_fd, even after process reap sets pid = 0. */
 static int rc_win_pipe_locate(uint32_t fd, int *slot, int *which) {
     if (fd < RC_WIN_PIPE_BASE || fd >= RC_WIN_PIPE_BASE + RC_WIN_MAX_PROCS * 2u)
         return 0;
     *slot = (int)((fd - RC_WIN_PIPE_BASE) / 2u);
     *which = (int)((fd - RC_WIN_PIPE_BASE) % 2u);
-    return rc_win_slots[*slot].pid != 0;
+    return rc_win_slots[*slot].pid != 0 ||
+           rc_win_slots[*slot].hIn != NULL || rc_win_slots[*slot].hOut != NULL;
 }
 int rc_win_resolve_pipe_fd(uint32_t fd, HANDLE *out) {
     int slot, which;
@@ -153,6 +160,10 @@ static lean_obj_res rc_win_slot_fd(uint32_t pidArg, int want_stdout) {
 }
 lean_obj_res rc_os_stdout_fd(uint32_t p) { return rc_win_slot_fd(p, 1); }
 lean_obj_res rc_os_stdin_fd(uint32_t p) { return rc_win_slot_fd(p, 0); }
+/* Windows merges stderr into hOut for non-PTY (si.hStdError = hStdOutput)
+ * and into the ConPTY stream for PTY children. Returning none means
+ * "stderr merged / not separately readable" to Lean (errFd = none). */
+lean_obj_res rc_os_stderr_fd(uint32_t pidArg) { (void)pidArg; return rc_none(); }
 
 /* Tree kill: snapshot the process list, collect every descendant of
  * the root (by parent-pid ancestry), terminate deepest-first, root
@@ -254,22 +265,29 @@ lean_obj_res rc_kill_group(uint32_t pidArg, uint32_t sigArg) {
     return rc_bool(root_done);
 }
 
-/* Blocking wait on the stored process handle; returns the raw exit
- * code (task-documented: no signal encoding on Windows). Releases the
- * slot (pipes, conpty, process handle) exactly once. */
-lean_obj_res rc_process_wait(uint32_t pidArg) {
-    DWORD pid = pidArg;
-    if (pid == 0) return rc_none();
-    int idx = rc_win_slot_find(pid);
-    if (idx < 0) return rc_none();
+/* Wait on the stored process handle (INFINITE or 0 = non-blocking); returns
+ * the raw GetExitCodeProcess value (no signal encoding on Windows). On reap
+ * closes ONLY hProcess (and the PTY's hCon) and marks pid=0; hIn/hOut stay
+ * open so Lean can still drain output and close them via fdClose ->
+ * rc_win_forget_pipe_fd (rc_win_pipe_locate resolves them by handle != NULL,
+ * and rc_win_slot_alloc will not reuse the slot until both are NULL).
+ * On timeout (try_wait, child running) or wait error: returns none, leaves
+ * slot, process handle, and pipe handles completely untouched. */
+static lean_obj_res rc_win_wait(uint32_t pidArg, DWORD timeoutMs) {
+    if (pidArg == 0) return rc_none();
+    int idx = rc_win_slot_find((DWORD)pidArg);
+    if (idx < 0 || rc_win_slots[idx].hProcess == NULL) return rc_none();
     HANDLE hproc = rc_win_slots[idx].hProcess;
-    lean_obj_res result = rc_none();
-    if (hproc != NULL && WaitForSingleObject(hproc, INFINITE) == WAIT_OBJECT_0) {
-        DWORD code = 0;
-        if (GetExitCodeProcess(hproc, &code))
-            result = rc_some(lean_int32_to_int((uint32_t)(int32_t)code));
-    }
-    rc_win_slot_release(idx);
-    return result;
+    if (WaitForSingleObject(hproc, timeoutMs) != WAIT_OBJECT_0) return rc_none();
+    DWORD code = 0;
+    if (!GetExitCodeProcess(hproc, &code)) return rc_none();
+    rc_win_slot *s = &rc_win_slots[idx];
+    if (s->hCon != NULL) { ClosePseudoConsole((HPCON)s->hCon); s->hCon = NULL; }
+    rc_close_handle(s->hProcess);
+    s->hProcess = NULL;
+    s->pid = 0;
+    return rc_some(lean_int32_to_int((uint32_t)(int32_t)code));
 }
+lean_obj_res rc_process_wait(uint32_t pidArg) { return rc_win_wait(pidArg, INFINITE); }
+lean_obj_res rc_process_try_wait(uint32_t pidArg) { return rc_win_wait(pidArg, 0); }
 #endif /* _WIN32 */

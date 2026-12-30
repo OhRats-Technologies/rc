@@ -94,6 +94,13 @@ def validMcpWindow (clk : ClockPolicy) (now : WallMs) (g : McpGrant) : Bool :=
 def memberCap (s : Lock.Snapshot) (user : String) : Option Cap :=
   (s.members.find? fun m => decide (m.user = user)).map Lock.Member.cap
 
+/-- Public key `controlKey` belongs to `user`'s credential set inside lock snapshot `s`.
+Control keys are Ed25519 only (32 bytes); passkey (65-byte P-256) creds never satisfy this. -/
+def memberHasControlKey (s : Lock.Snapshot) (user : String) (controlKey : ByteArray) : Bool :=
+  match s.members.find? fun m => decide (m.user = user) with
+  | some m => m.creds.any fun c => decide (c.2 = controlKey ∧ c.2.size = 32)
+  | none => false
+
 /-- Verify a ControlGrant against a locked snapshot (key resolved inside `s`). -/
 def verifyControl (clk : ClockPolicy) (now : WallMs) (s : Lock.Snapshot)
     (g : ControlGrant) (sig : ByteArray) (reqCap : Cap) : Bool :=
@@ -110,6 +117,7 @@ def verifyMcp (clk : ClockPolicy) (now : WallMs) (s : Lock.Snapshot)
     (deviceId : String) (reqCap : Cap) : Bool :=
   validMcpWindow clk now g &&
   Lock.isOwner s g.userId &&
+  memberHasControlKey s g.userId controlKey &&
   Cap.leB reqCap g.cap &&
   decide (deviceId ∈ s.devices) &&
   decide ((g.id, mcpGrantHash g) ∈ s.mcpHashes) &&
@@ -154,6 +162,16 @@ def authorizeMcp (snap : Lock.ValidSnapshot) (clk : ClockPolicy) (now : WallMs)
     some (.mcpExec g controlKey sig deviceId reqCap h)
   else none
 
+def authorizeControl (snap : Lock.ValidSnapshot) (clk : ClockPolicy) (now : WallMs)
+    (g : ControlGrant) (sig : ByteArray)
+    (deviceId : String) (reqCap : Cap) :
+    Option (Permit snap clk now (.exec deviceId reqCap)) :=
+  if hdev : deviceId ∈ snap.val.devices then
+    if h : verifyControl clk now snap.val g sig reqCap = true then
+      some (.controlExec g sig deviceId reqCap hdev h)
+    else none
+  else none
+
 def authorizeLocal (snap : Lock.ValidSnapshot) (clk : ClockPolicy) (now : WallMs)
     (userId deviceId : String) (reqCap : Cap) :
     Option (Permit snap clk now (.exec deviceId reqCap)) :=
@@ -191,21 +209,71 @@ theorem mcp_requires_owner {clk : ClockPolicy} {now : WallMs}
     (h : verifyMcp clk now s k g sig dev c = true) :
     Lock.isOwner s g.userId = true := by
   simp only [verifyMcp, Bool.and_eq_true] at h
-  exact h.1.1.1.1.2
+  grind
+
+theorem memberHasControlKey_size {s : Lock.Snapshot} {user : String} {k : ByteArray}
+    (h : memberHasControlKey s user k = true) : k.size = 32 := by
+  unfold memberHasControlKey at h
+  cases hfind : (s.members.find? fun m => decide (m.user = user)) with
+  | none => simp [hfind] at h
+  | some m =>
+    simp only [hfind, List.any_eq_true, decide_eq_true_eq] at h
+    obtain ⟨c, -, hc1, hc2⟩ := h
+    rw [← hc1]; exact hc2
+
+theorem mcp_control_key_in_snapshot {clk : ClockPolicy} {now : WallMs}
+    {s : Lock.Snapshot} {k sig : ByteArray} {g : McpGrant} {dev : String} {c : Cap}
+    (h : verifyMcp clk now s k g sig dev c = true) :
+    ∃ m ∈ s.members, m.user = g.userId ∧ ∃ cid, (cid, k) ∈ m.creds ∧ k.size = 32 := by
+  have hk : memberHasControlKey s g.userId k = true := by
+    simp only [verifyMcp, Bool.and_eq_true] at h
+    grind
+  unfold memberHasControlKey at hk
+  cases hm : s.members.find? (fun m => decide (m.user = g.userId)) with
+  | none => simp [hm] at hk
+  | some m =>
+      simp only [hm] at hk
+      have hmem : m ∈ s.members := List.mem_of_find?_eq_some hm
+      have huser : m.user = g.userId := by
+        have hp := List.find?_some hm
+        simpa using hp
+      obtain ⟨cred, hcmem, hcpred⟩ := List.any_eq_true.mp hk
+      simp only [decide_eq_true_eq] at hcpred
+      refine ⟨m, hmem, huser, cred.1, ?_, ?_⟩
+      · rw [← hcpred.1]; exact hcmem
+      · rw [← hcpred.1]; exact hcpred.2
+
+theorem mcp_control_key_bound {clk : ClockPolicy} {now : WallMs}
+    {s : Lock.Snapshot} {k sig : ByteArray} {g : McpGrant} {dev : String} {c : Cap}
+    (h : verifyMcp clk now s k g sig dev c = true) :
+    memberHasControlKey s g.userId k = true ∧ k.size = 32 := by
+  have hk : memberHasControlKey s g.userId k = true := by
+    simp only [verifyMcp, Bool.and_eq_true] at h
+    grind
+  exact ⟨hk, memberHasControlKey_size hk⟩
+
+theorem mcp_device_member {clk : ClockPolicy} {now : WallMs}
+    {s : Lock.Snapshot} {k sig : ByteArray} {g : McpGrant} {dev : String} {c : Cap}
+    (h : verifyMcp clk now s k g sig dev c = true) :
+    dev ∈ s.devices := by
+  simp only [verifyMcp, Bool.and_eq_true, decide_eq_true_eq] at h
+  grind
 
 theorem mcp_hash_bound {clk : ClockPolicy} {now : WallMs}
     {s : Lock.Snapshot} {k sig : ByteArray} {g : McpGrant} {dev : String} {c : Cap}
     (h : verifyMcp clk now s k g sig dev c = true) :
     (g.id, mcpGrantHash g) ∈ s.mcpHashes := by
-  simp only [verifyMcp, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact h.1.2
+  simp only [verifyMcp, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+  grind
 
 theorem mcp_terminal_allows_observe {clk : ClockPolicy} {now : WallMs}
     {s : Lock.Snapshot} {k sig : ByteArray} {g : McpGrant} {dev : String}
     (h : verifyMcp clk now s k g sig dev Cap.mcpTerminal = true) :
     Cap.Le Cap.mcpObserve g.cap := by
-  simp only [verifyMcp, Bool.and_eq_true] at h
-  exact Cap.le_trans Cap.mcpObserve_le_mcpTerminal h.1.1.1.2
+  have hg : Cap.leB Cap.mcpTerminal g.cap = true := by
+    simp only [verifyMcp, Bool.and_eq_true] at h
+    grind
+  exact Cap.le_trans Cap.mcpObserve_le_mcpTerminal hg
 
 /-- Grant narrowing: verified control capability never exceeds member capability. -/
 theorem control_narrowing_only {mcap gcap reqCap : Cap}

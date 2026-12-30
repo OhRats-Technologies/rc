@@ -25,6 +25,9 @@ def fsyncDir (path : String) : IO Bool := pure false
 @[extern "rc_rename_atomic"]
 def renameAtomic (src dst : String) : IO Bool := pure false
 
+@[extern "rc_write_atomic_mode"]
+def writeAtomicMode (dst : String) (data : ByteArray) (mode : UInt32) (suffix : String) : IO Bool := pure false
+
 @[extern "rc_flock_nb"]
 def flockNb (path : String) : IO Bool := pure false
 
@@ -41,8 +44,14 @@ def osStdoutFd (pid : UInt32) : IO (Option UInt32) := pure none
 @[extern "rc_os_stdin_fd"]
 def osStdinFd (pid : UInt32) : IO (Option UInt32) := pure none
 
+@[extern "rc_os_stderr_fd"]
+def osStderrFd (pid : UInt32) : IO (Option UInt32) := pure none
+
 @[extern "rc_process_wait"]
 def processWait (pid : UInt32) : IO (Option Int32) := pure none
+
+@[extern "rc_process_try_wait"]
+def processTryWait (pid : UInt32) : IO (Option Int32) := pure none
 
 @[extern "rc_stat_snapshot"]
 def statSnapshot (path : String) : IO (Array UInt32) := pure #[]
@@ -113,6 +122,7 @@ def ttySize : IO (Option (Nat × Nat)) := do
 
 def decodeStatSnap (a : Array UInt32) : Option StatSnap :=
   match a.toList with
+  | [4294967295] => some ⟨4294967295, 0, false, false, false, 0, false⟩
   | [mode, uid, isSymlink, isDir, isFile, nlink, isReparse] =>
       some ⟨mode.toNat, uid.toNat, decide (isSymlink ≠ 0), decide (isDir ≠ 0),
             decide (isFile ≠ 0), nlink.toNat, decide (isReparse ≠ 0)⟩

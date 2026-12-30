@@ -1,10 +1,17 @@
 import Rc.Core
 import Rc.Auth
+import Rc.AuthControl
 import Rc.Domain
 import Rc.QrEncode
 
 /-!
 # Rc.Flows: Pure cross-device QR/CLI login & real Node enrollment state machines
+
+- QR login binds polling to an independent `pollSecret` (stored only as SHA-256 hash)
+  that is returned solely to the initiator at `qr/start`, never placed in the QR URL.
+- Approving a QR code requires proof-carrying `AuthControl.StepUpSession` evidence
+  (human session + fresh passkey step-up). Session user is taken from the evidence.
+- The polled session token is single-use (`consumed` on first authorized poll).
 -/
 namespace Rc.Flows
 
@@ -16,6 +23,10 @@ deriving DecidableEq
 
 structure LoginCode where
   code : String
+  pollHash : ByteArray
+  label : String
+  controlKeyId : String
+  controlPubkey : ByteArray
   expiresAt : WallMs
   status : LoginCodeStatus
 deriving DecidableEq
@@ -37,15 +48,19 @@ deriving DecidableEq
 structure FlowState where
   loginCodes : List LoginCode
   enrollTickets : List EnrollTicket
+deriving DecidableEq
 
 def FlowState.empty : FlowState := ⟨[], []⟩
 
-def startLoginCode (st : FlowState) (now : WallMs) (ttl : MonoMs) (code : String) : FlowState :=
-  let active := st.loginCodes.filter fun c => decide (now.ms < c.expiresAt.ms)
-  { st with loginCodes := ⟨code, ⟨now.ms + ttl.ms⟩, .pending⟩ :: active }
+def startLoginCode (st : FlowState) (now : WallMs) (ttl : MonoMs) (code : String)
+    (pollHash : ByteArray) (label controlKeyId : String) (controlPubkey : ByteArray) : FlowState :=
+  let active := st.loginCodes.filter fun c =>
+    decide (now.ms < c.expiresAt.ms) && decide (c.status ≠ .consumed)
+  { st with loginCodes := ⟨code, pollHash, label, controlKeyId, controlPubkey, ⟨now.ms + ttl.ms⟩, .pending⟩ :: active }
 
 def approveLoginCode (pol : Auth.AuthPolicy) (auth : Auth.AuthState) (fl : FlowState)
-    (now : WallMs) (code userId sessionTok : String) :
+    (now : WallMs) (code sessionTok approverTok : String)
+    (ev : AuthControl.StepUpSession auth now approverTok) :
     Except String (Auth.AuthState × FlowState) :=
   match fl.loginCodes.find? fun c => decide (c.code = code) with
   | none => .error "unknown_code"
@@ -53,10 +68,16 @@ def approveLoginCode (pol : Auth.AuthPolicy) (auth : Auth.AuthState) (fl : FlowS
       if lc.expiresAt.ms ≤ now.ms then .error "code_expired"
       else match lc.status with
       | .pending =>
-          let sess : Auth.Session := ⟨Auth.hashToken sessionTok, userId, ⟨now.ms + pol.sessionTtl.ms⟩, none⟩
-          let auth' := { auth with sessions := sess :: auth.sessions }
+          let uid := ev.toHuman.sess.userId
+          let sess : Auth.Session := ⟨Auth.hashToken sessionTok, uid, ⟨now.ms + pol.sessionTtl.ms⟩,
+            some ⟨now.ms + pol.stepUpTtl.ms⟩⟩
+          let cks := if !lc.controlKeyId.isEmpty && lc.controlPubkey.size = 32 then
+              let ck : Auth.ControlKey := ⟨lc.controlKeyId, uid, lc.controlPubkey, ⟨now.ms + pol.controlKeyTtl.ms⟩⟩
+              ck :: auth.controlKeys.filter (fun c => !(c.keyId = ck.keyId && c.userId = uid))
+            else auth.controlKeys
+          let auth' := { auth with sessions := sess :: auth.sessions, controlKeys := cks }
           let fl' := { fl with loginCodes := fl.loginCodes.map fun c =>
-            if c.code = code then { c with status := .approved userId sessionTok } else c }
+            if c.code = code then { c with status := .approved uid sessionTok } else c }
           .ok (auth', fl')
       | _ => .error "code_already_used"
 
@@ -64,13 +85,16 @@ inductive PollLoginResult where
   | pending
   | approved (userId sessionToken : String)
   | expired
+  | denied
 deriving DecidableEq
 
-def pollLoginCode (fl : FlowState) (now : WallMs) (code : String) : FlowState × PollLoginResult :=
+def pollLoginCode (fl : FlowState) (now : WallMs) (code pollSecret : String) :
+    FlowState × PollLoginResult :=
   match fl.loginCodes.find? fun c => decide (c.code = code) with
   | none => (fl, .expired)
   | some lc =>
       if lc.expiresAt.ms ≤ now.ms then (fl, .expired)
+      else if Auth.hashToken pollSecret ≠ lc.pollHash then (fl, .denied)
       else match lc.status with
       | .pending => (fl, .pending)
       | .approved uid tok =>
@@ -104,7 +128,6 @@ def approveEnroll (dom : Domain.DomainState) (fl : FlowState) (now : WallMs)
               .ok (dom', fl', dev)
       | .approved .. => .error "code_already_used"
 
-/-- Render an ISO 18004 QR code as a crisp inline SVG for browser QR sign-in. -/
 def renderQrSvg (text : String) : String :=
   match QrEncode.encodeMatrix text with
   | none => ""
@@ -119,43 +142,71 @@ def renderQrSvg (text : String) : String :=
       s!"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {total} {total}\" width=\"200\" height=\"200\" shape-rendering=\"crispEdges\">" ++
       s!"<rect width=\"{total}\" height=\"{total}\" fill=\"#efede5\"/><g fill=\"#161514\">{rects}</g></svg>"
 
-/-- Resolve canonical public origin from incoming `Host` / `X-Forwarded-Proto` headers,
-never leaking a loopback fallback when a public `Host` header is present. -/
-def resolveOrigin (hostOpt protoOpt : Option String) (fallback : String) : String :=
-  match hostOpt with
-  | some h =>
-      if h.isEmpty then fallback
-      else
-        let proto := protoOpt.getD
-          (if h.startsWith "127.0.0.1" || h.startsWith "localhost" then "http" else "https")
-        s!"{proto}://{h}"
-  | none => fallback
+private def trimRightSlash (s : String) : String :=
+  if s.endsWith "/" then (s.dropEnd 1).toString else s
+
+private def cleanHostHeader (h : String) : Bool :=
+  !h.isEmpty && !(h.toList.any (fun c => c.toNat ≤ 32 || c == '@' || c == ',' || c == '/' || c == '\\'))
+
+/-- Canonical origin resolution: a configured HTTPS public origin always wins over
+untrusted `Host` / `X-Forwarded-Proto` headers (M12). Only local dev without a
+configured HTTPS public URL falls back to a sanitized `Host` header. -/
+private def configuredIsNonLoopbackHttp (configured : String) : Bool :=
+  match stripScheme configured with
+  | some rest =>
+      let auth := String.ofList (rest.toList.takeWhile fun c => c ≠ '/' && c ≠ '?')
+      let host := if auth.startsWith "[" then
+          String.ofList (((auth.splitOn "]").headD "").toList.drop 1)
+        else String.ofList (auth.toList.takeWhile fun c => c ≠ ':')
+      !(host == "127.0.0.1" || host == "localhost" || host == "::1")
+  | none => false
+where
+  stripScheme (u : String) : Option String :=
+    match u.splitOn "://" with
+    | ["http", rest] => some rest
+    | _ => none
+
+def resolveConfiguredOrigin (configured : String) (hostOpt protoOpt : Option String) : String :=
+  if configured.startsWith "https://" then trimRightSlash configured
+  else if configuredIsNonLoopbackHttp configured then trimRightSlash configured
+  else
+    match hostOpt with
+    | some h =>
+        if cleanHostHeader h then
+          let isLoop := h.startsWith "127.0.0.1" || h.startsWith "localhost" || h.startsWith "[::1]"
+          let proto := match protoOpt with
+            | some "https" => if isLoop then "http" else "https"
+            | some "http" => "http"
+            | _ => if isLoop then "http" else "https"
+          s!"{proto}://{h}"
+        else trimRightSlash configured
+    | none => trimRightSlash configured
 
 /-! ### Theorems -/
 
+theorem configured_https_ignores_host (cfg : String) (ho : Option String) (po : Option String)
+    (h : cfg.startsWith "https://" = true) :
+    resolveConfiguredOrigin cfg ho po = trimRightSlash cfg := by
+  simp [resolveConfiguredOrigin, h]
+
+theorem wrong_poll_secret_preserves_state (fl : FlowState) (now : WallMs) (code secret : String) (lc : LoginCode)
+    (hfind : fl.loginCodes.find? (fun c => decide (c.code = code)) = some lc)
+    (hnotexp : now.ms < lc.expiresAt.ms) (hhash : Auth.hashToken secret ≠ lc.pollHash) :
+    pollLoginCode fl now code secret = (fl, .denied) := by
+  simp [pollLoginCode, hfind, hnotexp, hhash]
+
 theorem expired_login_never_approved {pol : Auth.AuthPolicy} {auth : Auth.AuthState}
-    {fl : FlowState} {now : WallMs} {code uid tok : String} {lc : LoginCode}
+    {fl : FlowState} {now : WallMs} {code sessTok apprTok : String} {lc : LoginCode}
+    (ev : AuthControl.StepUpSession auth now apprTok)
     (hfind : fl.loginCodes.find? (fun c => decide (c.code = code)) = some lc)
     (hexp : lc.expiresAt.ms ≤ now.ms) :
-    approveLoginCode pol auth fl now code uid tok = .error "code_expired" := by
-  unfold approveLoginCode
-  simp [hfind, hexp]
+    approveLoginCode pol auth fl now code sessTok apprTok ev = .error "code_expired" := by
+  simp [approveLoginCode, hfind, hexp]
 
-theorem consumed_login_never_reused {fl : FlowState} {now : WallMs} {code : String}
-    {lc : LoginCode}
-    (hfind : fl.loginCodes.find? (fun c => decide (c.code = code)) = some lc)
-    (hcons : lc.status = .consumed) :
-    (pollLoginCode fl now code).2 = .expired := by
-  unfold pollLoginCode
-  simp only [hfind]
-  split
-  · rfl
-  · simp [hcons]
-
-theorem host_overrides_fallback {h : String} {protoOpt : Option String} {fb : String}
-    (hne : h.isEmpty = false) :
-    resolveOrigin (some h) protoOpt fb =
-      s!"{protoOpt.getD (if h.startsWith "127.0.0.1" || h.startsWith "localhost" then "http" else "https")}://{h}" := by
-  simp [resolveOrigin, hne]
+theorem consumed_login_never_reused {fl : FlowState} {now : WallMs} {code secret : String}
+    (lc : LoginCode) (hfind : fl.loginCodes.find? (fun c => decide (c.code = code)) = some lc)
+    (hcons : lc.status = .consumed) (hsecret : Auth.hashToken secret = lc.pollHash) :
+    (pollLoginCode fl now code secret).2 = .expired := by
+  simp [pollLoginCode, hfind, hcons, hsecret]
 
 end Rc.Flows

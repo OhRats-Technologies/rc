@@ -3,14 +3,12 @@ import Rc.Core
 import Rc.WebAuthn
 
 /-!
-# Rc.Auth: Multi-user Passkey/WebAuthn ceremonies, hashed sessions, Ed25519 PoP API keys
+# Rc.Auth: Multi-user Passkey/WebAuthn state, hashed sessions, Ed25519 PoP API keys
 
-- Passkeys are the human credential (no email/password or recovery flow).
-- First-instance setup requires `users = []` and matching `setupToken` (when configured).
-- Ceremonies are typestate (`active | consumed`): one-shot, never replayable.
-- Sessions store `sha256 token` only (never plaintext tokens).
-- API keys store Ed25519 public keys only; each request signs
-  `encodeTagged "rc-api-pop-v1" [method, path, timestamp, nonce, sha256 body]`.
+- Passkeys are the human credential; WebAuthn ceremony verification lives in
+  `Rc.AuthCeremony` and requires origin/RP/UP/UV/challenge binding.
+- Sessions store `sha256 token` only; tokens are always independent CSPRNG draws.
+- API keys store Ed25519 public keys only and sign exact method/path/ts/nonce/body.
 - Zero heuristic constants: `AuthPolicy` supplies all TTLs and skew bounds.
 -/
 namespace Rc.Auth
@@ -22,6 +20,10 @@ structure AuthPolicy where
   apiSkew : WallMs
   setupToken : Option String
   publicSignup : Bool
+  allowOpenSetup : Bool
+  turnstileSecret : Option String
+  turnstileSiteKey : Option String
+  controlKeyTtl : WallMs
 deriving DecidableEq, Repr
 
 inductive CeremonyKind where
@@ -31,7 +33,7 @@ deriving DecidableEq, Repr
 structure PasskeyCred where
   credId : String
   userId : String
-  pubkey : ByteArray -- Ed25519 or P-256 public key (never private)
+  pubkey : ByteArray
   signCount : Nat
 deriving DecidableEq
 
@@ -61,31 +63,70 @@ structure ApiKey where
   revoked : Bool
 deriving DecidableEq
 
+structure ControlKey where
+  keyId : String
+  userId : String
+  pubkey : ByteArray
+  expiresAt : WallMs
+deriving DecidableEq
+
+structure ControlAuth where
+  id : String
+  userId : String
+  keyId : String
+  pubkey : ByteArray
+  ceremonyId : String
+  expiresAt : WallMs
+deriving DecidableEq
+
 structure AuthState where
   users : List User
   creds : List PasskeyCred
   ceremonies : List (String × CeremonyState)
   sessions : List Session
   apiKeys : List ApiKey
+  controlKeys : List ControlKey
+  controlAuths : List ControlAuth
 deriving DecidableEq
 
-def AuthState.empty : AuthState := ⟨[], [], [], [], []⟩
+def AuthState.empty : AuthState := ⟨[], [], [], [], [], [], []⟩
 
 def hashToken (token : String) : ByteArray := FFI.sha256 token.toUTF8
 
-/-- Issue a one-shot ceremony. `setup` is allowed only when `users = []` and
-`setupToken` matches; `register` requires `publicSignup = true`. -/
+/-- Constant-time hash comparison: fixed 32-byte SHA-256 digest XOR fold with no early exit. -/
+def ctHashEq (a b : ByteArray) : Bool :=
+  let ha := FFI.sha256 a
+  let hb := FFI.sha256 b
+  (List.range 32).foldl (fun acc i =>
+    acc ||| ((ha.data.getD i 0 ^^^ hb.data.getD i 0).toNat)) 0 == 0
+
+def validPasskeyPubkey (pk : ByteArray) : Bool :=
+  decide (pk.size = 32) || (decide (pk.size = 65) && decide (pk.data.getD 0 0 = 0x04))
+
+def pruneCeremonies (now : WallMs) (cs : List (String × CeremonyState)) : List (String × CeremonyState) :=
+  cs.filter fun p => match p.2 with
+    | .active _ _ _ exp => decide (now.ms < exp.ms)
+    | .consumed => false
+
 def startCeremony (pol : AuthPolicy) (st : AuthState) (now : WallMs)
     (cid : String) (challenge : ByteArray) (kind : CeremonyKind)
     (userId : Option String) (providedSetupToken : Option String) :
     Except String AuthState :=
+  let st := { st with ceremonies := pruneCeremonies now st.ceremonies }
   match kind with
   | .setup =>
       if !st.users.isEmpty then .error "setup_already_complete"
-      else if pol.setupToken.isSome && pol.setupToken ≠ providedSetupToken then
-        .error "setup_token_invalid"
       else
-        .ok { st with ceremonies := (cid, .active challenge .setup none ⟨now.ms + pol.ceremonyTtl.ms⟩) :: st.ceremonies }
+        match pol.setupToken, providedSetupToken with
+        | some expected, some provided =>
+            if ctHashEq expected.toUTF8 provided.toUTF8 then
+              .ok { st with ceremonies := (cid, .active challenge .setup none ⟨now.ms + pol.ceremonyTtl.ms⟩) :: st.ceremonies }
+            else .error "setup_token_invalid"
+        | none, _ =>
+            if pol.allowOpenSetup then
+              .ok { st with ceremonies := (cid, .active challenge .setup none ⟨now.ms + pol.ceremonyTtl.ms⟩) :: st.ceremonies }
+            else .error "setup_token_required"
+        | some _, none => .error "setup_token_invalid"
   | .register =>
       if !pol.publicSignup then .error "public_signup_disabled"
       else
@@ -102,119 +143,25 @@ def consumeCeremony (cs : List (String × CeremonyState)) (cid : String) :
     List (String × CeremonyState) :=
   cs.map fun p => if p.1 = cid then (p.1, .consumed) else p
 
-/-- Architectural public key sizes: 32-byte Ed25519 or 65-byte uncompressed P-256 (`0x04 ‖ x ‖ y`). -/
-def validPasskeyPubkey (pk : ByteArray) : Bool :=
-  decide (pk.size = 32) || (decide (pk.size = 65) && decide (pk.data.getD 0 0 = 0x04))
+def withSessionStepUp (ss : List Session) (token userId : String) (untilMs : WallMs) : List Session :=
+  let th := hashToken token
+  ss.map fun s => if s.tokenHash = th ∧ s.userId = userId then { s with steppedUpUntil := some untilMs } else s
 
-/-- Verify passkey assertion signature: Ed25519 (32 B key) or WebAuthn ECDSA P-256
-(65 B uncompressed point over `sha256 signedData`). -/
-def verifyPasskeySig (pk signedData sig : ByteArray) : Bool :=
-  if pk.size = 32 then FFI.ed25519Verify pk signedData sig
-  else if pk.size = 65 && pk.data.getD 0 0 = 0x04 then
-    FFI.ecdsaP256Verify pk (FFI.sha256 signedData) sig
-  else false
-
-/-- Complete a ceremony: verifies active + kind match + unexpired + signature
-over the challenge (Ed25519 or WebAuthn P-256), marks the ceremony `.consumed`,
-and issues a hashed session. -/
-def finishSetupOrRegister (pol : AuthPolicy) (st : AuthState) (now : WallMs)
-    (cid newUserId displayName credId sessionToken : String)
-    (pubkey sig : ByteArray) (expectedKind : CeremonyKind) :
-    Except String (AuthState × User) :=
-  match (st.ceremonies.find? fun p => decide (p.1 = cid)).map Prod.snd with
-  | some (.active chal kind _ exp) =>
-      if kind ≠ expectedKind then .error "ceremony_kind_mismatch"
-      else if exp.ms ≤ now.ms then .error "ceremony_expired"
-      else if displayName.isEmpty || credId.isEmpty || !validPasskeyPubkey pubkey then .error "invalid_credential"
-      else if !verifyPasskeySig pubkey chal sig then .error "bad_signature"
-      else
-        let u : User := ⟨newUserId, displayName⟩
-        let c : PasskeyCred := ⟨credId, newUserId, pubkey, 1⟩
-        let sess : Session := ⟨hashToken sessionToken, newUserId, ⟨now.ms + pol.sessionTtl.ms⟩, some ⟨now.ms + pol.stepUpTtl.ms⟩⟩
-        let st' : AuthState := { st with
-          users := u :: st.users
-          creds := c :: st.creds
-          ceremonies := consumeCeremony st.ceremonies cid
-          sessions := sess :: st.sessions }
-        .ok (st', u)
-  | _ => .error "ceremony_not_active"
-
-/-- Complete browser WebAuthn registration from CBOR `attestationObject`. -/
-def finishSetupAttestation (pol : AuthPolicy) (st : AuthState) (now : WallMs)
-    (cid newUserId displayName credId sessionToken : String)
-    (attestationObj : ByteArray) (expectedKind : CeremonyKind) :
-    Except String (AuthState × User) :=
-  match (st.ceremonies.find? fun p => decide (p.1 = cid)).map Prod.snd with
-  | some (.active _ kind _ exp) =>
-      if kind ≠ expectedKind then .error "ceremony_kind_mismatch"
-      else if exp.ms ≤ now.ms then .error "ceremony_expired"
-      else if displayName.isEmpty || credId.isEmpty then .error "invalid_credential"
-      else match WebAuthn.extractAttestationKey attestationObj with
-        | none => .error "invalid_attestation_cbor"
-        | some (_, pk65) =>
-            let u : User := ⟨newUserId, displayName⟩
-            let c : PasskeyCred := ⟨credId, newUserId, pk65, 1⟩
-            let sess : Session := ⟨hashToken sessionToken, newUserId, ⟨now.ms + pol.sessionTtl.ms⟩, some ⟨now.ms + pol.stepUpTtl.ms⟩⟩
-            let st' : AuthState := { st with
-              users := u :: st.users
-              creds := c :: st.creds
-              ceremonies := consumeCeremony st.ceremonies cid
-              sessions := sess :: st.sessions }
-            .ok (st', u)
-  | _ => .error "ceremony_not_active"
-
-/-- Complete browser WebAuthn P-256 assertion login. -/
-def finishLoginWebAuthn (pol : AuthPolicy) (st : AuthState) (now : WallMs)
-    (cid credId sessionToken : String) (authData clientDataJson derSig : ByteArray) :
-    Except String (AuthState × User) :=
-  match (st.ceremonies.find? fun p => decide (p.1 = cid)).map Prod.snd with
-  | some (.active chal .login _ exp) =>
-      if exp.ms ≤ now.ms then .error "ceremony_expired"
-      else match st.creds.find? fun c => decide (c.credId = credId) with
-        | none => .error "unknown_credential"
-        | some cred =>
-            if !WebAuthn.verifyWebAuthnAssertion cred.pubkey chal authData clientDataJson derSig then
-              .error "bad_webauthn_signature"
-            else match st.users.find? fun u => decide (u.id = cred.userId) with
-              | none => .error "unknown_user"
-              | some u =>
-                  let sess : Session := ⟨hashToken sessionToken, u.id, ⟨now.ms + pol.sessionTtl.ms⟩, none⟩
-                  let st' : AuthState := { st with
-                    ceremonies := consumeCeremony st.ceremonies cid
-                    sessions := sess :: st.sessions }
-                  .ok (st', u)
-  | _ => .error "ceremony_not_active"
-
-def finishLogin (pol : AuthPolicy) (st : AuthState) (now : WallMs)
-    (cid credId sessionToken : String) (sig : ByteArray) :
-    Except String (AuthState × User) :=
-  match (st.ceremonies.find? fun p => decide (p.1 = cid)).map Prod.snd with
-  | some (.active chal .login _ exp) =>
-      if exp.ms ≤ now.ms then .error "ceremony_expired"
-      else match st.creds.find? fun c => decide (c.credId = credId) with
-        | none => .error "unknown_credential"
-        | some cred =>
-            if !verifyPasskeySig cred.pubkey chal sig then .error "bad_signature"
-            else match st.users.find? fun u => decide (u.id = cred.userId) with
-              | none => .error "unknown_user"
-              | some u =>
-                  let sess : Session := ⟨hashToken sessionToken, u.id, ⟨now.ms + pol.sessionTtl.ms⟩, none⟩
-                  let st' : AuthState := { st with
-                    ceremonies := consumeCeremony st.ceremonies cid
-                    sessions := sess :: st.sessions }
-                  .ok (st', u)
-  | _ => .error "ceremony_not_active"
-
-/-- Resolve a cookie session token (hashes input, checks expiry). -/
+/-- Resolve a cookie session token (hashes input, checks expiry). Only human flows mint `Session`. -/
 def verifySession (st : AuthState) (now : WallMs) (token : String) : Option Session :=
   let h := hashToken token
   st.sessions.find? fun s => decide (s.tokenHash = h ∧ now.ms < s.expiresAt.ms)
+
+def sessionSteppedUp (s : Session) (now : WallMs) : Bool :=
+  match s.steppedUpUntil with
+  | some e => now.ms < e.ms
+  | none => false
 
 def logoutSession (st : AuthState) (token : String) : AuthState :=
   let h := hashToken token
   { st with sessions := st.sessions.filter fun s => decide (s.tokenHash ≠ h) }
 
-/-- Canonical Ed25519 API-key proof-of-possession payload. -/
+/-- Canonical Ed25519 API-key proof-of-possession payload (exact method/path/ts/nonce/body hash). -/
 def apiPopPayload (method path : String) (ts : WallMs) (nonce : String)
     (body : ByteArray) : ByteArray :=
   encodeTagged "rc-api-pop-v1"
@@ -235,6 +182,15 @@ def verifyApiKey (pol : AuthPolicy) (st : AuthState) (now : WallMs)
 
 /-! ### Theorems -/
 
+private theorem foldl_const_zero (l : List Nat) :
+    l.foldl (fun acc _ => acc) 0 = 0 := by
+  induction l with
+  | nil => rfl
+  | cons _ t ih => exact ih
+
+theorem ctHashEq_refl (a : ByteArray) : ctHashEq a a = true := by
+  simp [ctHashEq] <;> exact foldl_const_zero (List.range 32)
+
 theorem setup_rejected_when_users_exist {pol : AuthPolicy} {st : AuthState}
     {now : WallMs} {cid : String} {chal : ByteArray} {tok : Option String}
     (h : st.users ≠ []) :
@@ -243,6 +199,13 @@ theorem setup_rejected_when_users_exist {pol : AuthPolicy} {st : AuthState}
   | nil => exact absurd hu h
   | cons _ _ => simp [startCeremony, hu]
 
+theorem setup_needs_token_or_policy {pol : AuthPolicy} {st : AuthState}
+    {now : WallMs} {cid : String} {chal : ByteArray}
+    (hempty : st.users = []) (hpol : pol.allowOpenSetup = false)
+    (hst : pol.setupToken = none) :
+    startCeremony pol st now cid chal .setup none none = .error "setup_token_required" := by
+  simp [startCeremony, hempty, hpol, hst]
+
 theorem expired_session_never_verified {st : AuthState} {now : WallMs} {tok : String}
     {s : Session} (hv : verifySession st now tok = some s) :
     now.ms < s.expiresAt.ms := by
@@ -250,6 +213,10 @@ theorem expired_session_never_verified {st : AuthState} {now : WallMs} {tok : St
   have hpred := List.find?_some hv
   simp only [decide_eq_true_eq] at hpred
   exact hpred.2
+
+theorem sessionSteppedUp_false_when_none (s : Session) (now : WallMs)
+    (h : s.steppedUpUntil = none) : sessionSteppedUp s now = false := by
+  simp [sessionSteppedUp, h]
 
 theorem revoked_apikey_never_verified {pol : AuthPolicy} {st : AuthState}
     {now ts : WallMs} {kid m p n : String} {b sig : ByteArray} {k : ApiKey}

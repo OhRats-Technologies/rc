@@ -2,19 +2,22 @@ import Rc.FFI
 import Rc.RealFFI
 import Rc.Core
 import Rc.Json
+import Rc.Http
+import Rc.Version
 import Rc.HttpClient
 
 /-!
-# Rc.Upgrade: Self-updater with SHA-256 verification and atomic binary replacement
+# Rc.Upgrade: Self-updater pinned to official releases
 
-Checks GitHub Releases for `OhRats-Technologies/rc`, verifies the downloaded
-binary's SHA-256 against `SHA256SUMS` using `Rc.FFI.sha256`, and atomically
-replaces the running executable (unlinking first on macOS arm64 so Mach-O
-code-signature vnodes are never invalidated in-place).
+Checks GitHub Releases for `OhRats-Technologies/rc` over HTTPS (no environment
+override), refuses downgrades and incomparable versions, stages to a random
+sibling path, verifies `SHA256SUMS` SHA-256 and `rc version` self-check, then
+atomically renames over the executable without removing it first or restarting
+background services.
 -/
 namespace Rc.Upgrade
 
-def currentVersion : String := "0.24.0"
+def currentVersion : String := Version.rcVersion
 def defaultRepo : String := "OhRats-Technologies/rc"
 
 def detectAsset : IO (Option String) := do
@@ -37,26 +40,70 @@ def detectAsset : IO (Option String) := do
 def fetchText (url : String) : IO (Except String String) :=
   HttpClient.requestText "GET" url "" [("Accept", "application/vnd.github+json")]
 
-def downloadFile (url dst : String) : IO (Except String Unit) := do
-  match ← HttpClient.requestRaw "GET" url ByteArray.empty with
-  | .error e => pure (.error e)
-  | .ok r =>
-      if 200 ≤ r.status && r.status < 300 then do
-        IO.FS.writeBinFile dst r.body
-        pure (.ok ())
-      else pure (.error s!"download HTTP {r.status}")
+def isLowerHexDigit (c : Char) : Bool :=
+  let n := c.toNat
+  (48 ≤ n && n ≤ 57) || (97 ≤ n && n ≤ 102)
+
+def isHex64 (s : String) : Bool :=
+  s.toList.length == 64 && s.toList.all isLowerHexDigit
+
+theorem isHex64_empty_false : isHex64 "" = false := by rfl
+
+theorem isHex64_length_eq (s : String) (h : isHex64 s = true) : s.toList.length = 64 := by
+  simp [isHex64] at h
+  exact h.1
 
 def parseChecksumFor (sumsText asset : String) : Option String :=
   sumsText.splitOn "\n" |>.findSome? fun line =>
     let parts := line.splitOn " " |>.filter (!·.isEmpty)
     match parts with
     | [hash, name] =>
-        let clean := if name.startsWith "*" then name.drop 1 else name
-        if clean == asset then some hash else none
+        let clean := if name.startsWith "*" then (name.drop 1).toString else name
+        if clean == asset && isHex64 hash then some hash else none
     | _ => none
 
 def stripV (tag : String) : String :=
   if tag.startsWith "v" then (tag.drop 1).toString else tag
+
+def parseDigits (s : String) : Option Nat :=
+  if s.isEmpty then none
+  else
+    s.toList.foldl (fun acc c =>
+      match acc with
+      | none => none
+      | some n =>
+          if '0' ≤ c ∧ c ≤ '9' then some (n * 10 + (c.toNat - '0'.toNat)) else none) (some 0)
+
+def versionParts (v : String) : Option (Nat × Nat × Nat) :=
+  match (stripV v).splitOn "." with
+  | [a, b, c] => do pure (← parseDigits a, ← parseDigits b, ← parseDigits c)
+  | [a, b] => do pure (← parseDigits a, ← parseDigits b, 0)
+  | [a] => do pure (← parseDigits a, 0, 0)
+  | _ => none
+
+def natTripleGt (c cur : Nat × Nat × Nat) : Bool :=
+  c.1 > cur.1 || (c.1 == cur.1 && (c.2.1 > cur.2.1 || (c.2.1 == cur.2.1 && c.2.2 > cur.2.2)))
+
+theorem natTripleGt_irrefl (t : Nat × Nat × Nat) : natTripleGt t t = false := by
+  simp [natTripleGt]
+
+def versionGt (candidate current : String) : Bool :=
+  match versionParts candidate, versionParts current with
+  | some c, some cur => natTripleGt c cur
+  | _, _ => false
+
+def versionLt (candidate current : String) : Bool := versionGt current candidate
+
+def versionEq (a b : String) : Bool :=
+  match versionParts a, versionParts b with
+  | some pa, some pb => pa == pb
+  | _, _ => false
+
+theorem versionGt_irrefl (v : String) : versionGt v v = false := by
+  unfold versionGt
+  cases versionParts v <;> simp [natTripleGt]
+
+theorem versionLt_irrefl (v : String) : versionLt v v = false := versionGt_irrefl v
 
 def fetchLatestTag (repo : String) : IO (Except String String) := do
   match ← fetchText s!"https://api.github.com/repos/{repo}/releases/latest" with
@@ -66,63 +113,94 @@ def fetchLatestTag (repo : String) : IO (Except String String) := do
       | some tag => pure (.ok tag)
       | none => pure (.error "release metadata missing tag_name")
 
+/-- Download, hash-verify, self-test, and atomically rename staged binary. -/
+def stageAndReplace (asset baseUrl expectedHash latest : String) : IO (Except String Unit) := do
+  let exePath ← IO.appPath
+  let rb ← FFI.freshBytes 16
+  if rb.size != 16 then return .error "randomness source unavailable"
+  let tmpPath := exePath.toString ++ ".new-" ++ hexEncode rb
+  let cleanup : IO Unit := do try IO.FS.removeFile tmpPath catch _ => pure ()
+  try
+    match ← HttpClient.requestRaw "GET" s!"{baseUrl}/{asset}" ByteArray.empty with
+    | .error e => return .error e
+    | .ok r =>
+        if !(200 ≤ r.status && r.status < 300) then return .error s!"download HTTP {r.status}"
+        IO.FS.writeBinFile tmpPath r.body
+        let ch ← IO.Process.output { cmd := "chmod", args := #["0755", tmpPath] }
+        if ch.exitCode != 0 then
+          cleanup
+          return .error "failed to chmod staged binary"
+        let fsyncOk ← RealFFI.fsyncFile tmpPath
+        if !fsyncOk then
+          cleanup
+          return .error "failed to fsync staged binary"
+        let staged ← IO.FS.readBinFile tmpPath
+        let gotHash := hexEncode (FFI.sha256 staged)
+        if Http.asciiLower gotHash != Http.asciiLower expectedHash then
+          cleanup
+          return .error s!"checksum mismatch (expected {expectedHash}, got {gotHash})"
+        let chk? ← try
+            let out ← IO.Process.output { cmd := tmpPath, args := #["version"] }
+            pure (some out)
+          catch _ => pure none
+        match chk? with
+        | some out =>
+            if out.exitCode != 0 || !out.stdout.startsWith ("rc-lean " ++ latest) then
+              cleanup
+              return .error "staged binary failed self-check"
+        | none =>
+            cleanup
+            return .error "staged binary failed self-check"
+        let ok ← RealFFI.renameAtomic tmpPath exePath.toString
+        if ok then
+          let exeDir := match exePath.toString.splitOn "/" with
+            | [] => "."
+            | parts => String.intercalate "/" parts.dropLast
+          let _ ← RealFFI.fsyncDir (if exeDir.isEmpty then "/" else exeDir)
+          pure (.ok ())
+        else
+          cleanup
+          return .error s!"failed to replace {exePath}"
+  catch e =>
+    cleanup
+    pure (.error e.toString)
+
+def runInstall (latest tag : String) : IO UInt32 := do
+  match ← detectAsset with
+  | none => do IO.eprintln "rc upgrade: unsupported platform"; pure 1
+  | some asset => do
+      let baseUrl := s!"https://github.com/{defaultRepo}/releases/download/{tag}"
+      match ← fetchText s!"{baseUrl}/SHA256SUMS" with
+      | .error e => do IO.eprintln s!"rc upgrade: {e}"; pure 1
+      | .ok sums =>
+          match parseChecksumFor sums asset with
+          | none => do IO.eprintln s!"rc upgrade: no valid checksum for {asset} in SHA256SUMS"; pure 1
+          | some expectedHash => do
+              IO.println s!"downloading {asset} ({tag})..."
+              match ← stageAndReplace asset baseUrl expectedHash latest with
+              | .error e => do IO.eprintln s!"rc upgrade: {e}"; pure 1
+              | .ok () => do
+                  IO.println s!"updated rc: v{currentVersion} -> {tag} (restart rc to run the new version)"
+                  pure 0
+
 def runUpgrade (checkOnly : Bool) : IO UInt32 := do
-  let repo := match ← IO.getEnv "RC_RELEASE_REPO" with
-    | some r => if r.isEmpty then defaultRepo else r
-    | none => defaultRepo
-  match ← fetchLatestTag repo with
+  match ← fetchLatestTag defaultRepo with
   | .error e => do IO.eprintln s!"rc upgrade: {e}"; pure 1
   | .ok tag =>
       let latest := stripV tag
-      if latest == currentVersion then do
+      if versionGt latest currentVersion then
+        if checkOnly then do
+          IO.println s!"update available: v{currentVersion} -> {tag} (run `rc upgrade`)"
+          pure 0
+        else runInstall latest tag
+      else if versionEq latest currentVersion || latest == currentVersion then do
         IO.println s!"rc is up to date (v{currentVersion})"
         pure 0
-      else if checkOnly then do
-        IO.println s!"update available: v{currentVersion} -> {tag} (run `rc upgrade`)"
-        pure 0
-      else
-        match ← detectAsset with
-        | none => do IO.eprintln "rc upgrade: unsupported platform"; pure 1
-        | some asset => do
-            let baseUrl := s!"https://github.com/{repo}/releases/download/{tag}"
-            match ← fetchText s!"{baseUrl}/SHA256SUMS" with
-            | .error e => do IO.eprintln s!"rc upgrade: {e}"; pure 1
-            | .ok sums =>
-                match parseChecksumFor sums asset with
-                | none => do IO.eprintln s!"rc upgrade: no checksum for {asset} in SHA256SUMS"; pure 1
-                | some expectedHash => do
-                    let exePath ← IO.appPath
-                    let tmpPath := exePath.toString ++ ".upgrade.tmp"
-                    IO.println s!"downloading {asset} ({tag})..."
-                    match ← downloadFile s!"{baseUrl}/{asset}" tmpPath with
-                    | .error e => do IO.eprintln s!"rc upgrade: {e}"; pure 1
-                    | .ok () => do
-                        let bytes ← IO.FS.readBinFile tmpPath
-                        let gotHash := hexEncode (FFI.sha256 bytes)
-                        if gotHash != expectedHash then do
-                          try IO.FS.removeFile tmpPath catch _ => pure ()
-                          IO.eprintln s!"rc upgrade: checksum mismatch (expected {expectedHash}, got {gotHash})"
-                          pure 1
-                        else do
-                          let _ ← IO.Process.output { cmd := "chmod", args := #["+x", tmpPath] }
-                          let _ ← RealFFI.fsyncFile tmpPath
-                          try IO.FS.removeFile exePath catch _ => pure ()
-                          let ok ← RealFFI.renameAtomic tmpPath exePath.toString
-                          if ok then do
-                            IO.println s!"updated rc: v{currentVersion} -> {tag}"
-                            let os := (← IO.Process.output { cmd := "uname", args := #["-s"] }).stdout.trimAscii.toString
-                            let home := (← IO.getEnv "HOME").getD "."
-                            if os == "Darwin" then
-                              let plist := home ++ "/Library/LaunchAgents/party.ohrats.rc.plist"
-                              if (← IO.Process.output { cmd := "test", args := #["-f", plist] }).exitCode == 0 then
-                                let _ ← IO.Process.output { cmd := "launchctl", args := #["unload", plist] }
-                                let _ ← IO.Process.output { cmd := "launchctl", args := #["load", "-w", plist] }
-                                IO.println "restarted background service"
-                            else
-                              let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "try-restart", "rc.service"] }
-                            pure 0
-                          else do
-                            IO.eprintln s!"rc upgrade: failed to replace {exePath}"
-                            pure 1
+      else if versionLt latest currentVersion then do
+        IO.eprintln s!"rc upgrade: refusing downgrade (v{currentVersion} -> {tag})"
+        pure 1
+      else do
+        IO.eprintln s!"rc upgrade: refusing unrecognized version {tag}"
+        pure 1
 
 end Rc.Upgrade

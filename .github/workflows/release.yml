@@ -17,15 +17,56 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            arch: amd64
             asset: rc-linux-amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            asset: rc-linux-arm64
           - os: macos-latest
+            arch: arm64
             asset: rc-darwin-arm64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Assert runner arch and tag version
+        run: |
+          case "$(uname -m)" in
+            x86_64|amd64) RUNNER_ARCH=amd64 ;;
+            arm64|aarch64) RUNNER_ARCH=arm64 ;;
+            *) echo "unsupported runner arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          [ "$RUNNER_ARCH" = "${{ matrix.arch }}" ] || { echo "runner arch $RUNNER_ARCH != matrix arch ${{ matrix.arch }}" >&2; exit 1; }
+          VERSION=$(grep -o 'rcVersion : String := "[^"]*"' lean/Rc/Version.lean | grep -o '[0-9][0-9.]*')
+          [ "v$VERSION" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} != Version.rcVersion $VERSION" >&2; exit 1; }
       - name: Install Lean (pinned by lean/lean-toolchain)
         run: |
-          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain "$(cat lean/lean-toolchain)"
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64)
+              asset=elan-x86_64-unknown-linux-gnu.tar.gz
+              hash=797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+              ;;
+            Linux-aarch64|Linux-arm64)
+              asset=elan-aarch64-unknown-linux-gnu.tar.gz
+              hash=bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695
+              ;;
+            Darwin-arm64)
+              asset=elan-aarch64-apple-darwin.tar.gz
+              hash=168e74a381e01c4d6d322f04dc72ab08fec416cbfb3aaa7805f209231f61acf6
+              ;;
+            *)
+              echo "unsupported runner: $(uname -s) $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
+          curl -fsSL -o "$RUNNER_TEMP/elan.tar.gz" "https://github.com/leanprover/elan/releases/download/v4.5.0/$asset"
+          if [ "$(uname -s)" = "Darwin" ]; then
+            echo "$hash  $RUNNER_TEMP/elan.tar.gz" | shasum -a 256 -c -
+          else
+            echo "$hash  $RUNNER_TEMP/elan.tar.gz" | sha256sum -c -
+          fi
+          mkdir -p "$RUNNER_TEMP/elan-bin"
+          tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP/elan-bin" elan-init
+          chmod 0755 "$RUNNER_TEMP/elan-bin/elan-init"
+          "$RUNNER_TEMP/elan-bin/elan-init" -y --default-toolchain "$(cat lean/lean-toolchain)"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Verify axioms, build binary, and run E2E wellness checks
         run: |
@@ -37,7 +78,7 @@ jobs:
           python3 lean/scripts/node-e2e.py dist/rc 18125
           cp dist/rc "${{ matrix.asset }}"
           tar -czf "${{ matrix.asset }}.tar.gz" -C dist rc
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.asset }}
           path: |
@@ -48,8 +89,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-assets
           merge-multiple: true
@@ -58,8 +99,8 @@ jobs:
           cp public/install.sh release-assets/install.sh
           printf '{\n  "schema": 1,\n  "minimumUpgrader": "0.21.0"\n}\n' > release-assets/rc-upgrade.json
           cd release-assets
-          chmod +x rc-linux-amd64 rc-darwin-arm64
-          sha256sum rc-linux-amd64 rc-darwin-arm64 rc-linux-amd64.tar.gz rc-darwin-arm64.tar.gz > SHA256SUMS
+          chmod +x rc-linux-amd64 rc-linux-arm64 rc-darwin-arm64
+          sha256sum rc-linux-amd64 rc-linux-arm64 rc-darwin-arm64 rc-linux-amd64.tar.gz rc-linux-arm64.tar.gz rc-darwin-arm64.tar.gz > SHA256SUMS
           cat SHA256SUMS
       - name: Publish GitHub Release
         env:
@@ -67,8 +108,10 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" \
             release-assets/rc-linux-amd64 \
+            release-assets/rc-linux-arm64 \
             release-assets/rc-darwin-arm64 \
             release-assets/rc-linux-amd64.tar.gz \
+            release-assets/rc-linux-arm64.tar.gz \
             release-assets/rc-darwin-arm64.tar.gz \
             release-assets/SHA256SUMS \
             release-assets/rc-upgrade.json \
