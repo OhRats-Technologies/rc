@@ -270,7 +270,7 @@ def handleApiDevices (st : ServerTypes.FullState) (pr : ServerTypes.Principal)
         let plat := (Json.getStr j "platform").getD "linux"
         let pk := (Json.getStr j "pubkey").bind ServerWeb.hexDecode |>.getD ByteArray.empty
         let (devHex, _) := ServerTypes.drawFresh (ServerTypes.dedupStrings pool)
-        let dev : Domain.Device := ⟨"dev-" ++ devHex, wsId, name, plat, pk, 0⟩
+        let dev : Domain.Device := ⟨"dev-" ++ devHex, wsId, name, plat, pk, 0, ""⟩
         match Domain.enrollDevice st.domain pr.userId dev with
         | .error e => (st, errJson 403 e)
         | .ok d' => ({ st with domain := d' }, Http.jsonResponse 201 (Json.stringify (.obj [("id", .str dev.id)])))
@@ -278,7 +278,8 @@ def handleApiDevices (st : ServerTypes.FullState) (pr : ServerTypes.Principal)
     let ds := Domain.devicesForUser st.domain pr.userId
     let arr := ds.map fun d => Json.Value.obj [
       ("id", .str d.id), ("workspaceId", .str d.workspaceId),
-      ("name", .str d.name), ("platform", .str d.platform), ("online", .bool (onlineIds.contains d.id))]
+      ("name", .str d.name), ("platform", .str d.platform), ("version", .str d.version),
+      ("online", .bool (onlineIds.contains d.id))]
     (st, Http.jsonResponse 200 (Json.stringify (.obj [("devices", .arr arr)])))
 
 def handleApiDevice (st : ServerTypes.FullState) (pr : ServerTypes.Principal)

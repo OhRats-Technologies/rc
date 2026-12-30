@@ -2,6 +2,7 @@ import Rc.RealFFI
 import Rc.Core
 import Rc.FFI
 import Rc.Json
+import Rc.WsRelay
 import Rc.GrantWire
 import Rc.Lock
 import Rc.Permit
@@ -70,6 +71,41 @@ def revalidatePty (e : Enrollment.Entry) (lockRef : LockRef) (ptyRef : IO.Ref (O
         ptyRef.set none
         pure none
   | _, _ => pure none
+
+
+def sendMasked (h : UInt32) (op : WsRelay.WsOpcode) (payload : ByteArray) : IO Bool := do
+  let mask ← FFI.freshBytes 4
+  RealFFI.tlsWrite h (WsRelay.encodeClientFrame op payload mask)
+
+
+def sendJson (h : UInt32) (v : Json.Value) : IO Unit := do
+  let _ ← sendMasked h .text (Json.stringify v).toUTF8
+  pure ()
+
+
+def replyErr (h : UInt32) (typ reqId err : String) : IO Unit :=
+  sendJson h (.obj [("type", .str typ), ("reqId", .str reqId), ("error", .str err)])
+
+
+def replyResult (h : UInt32) (typ reqId : String) (result : Json.Value) : IO Unit :=
+  sendJson h (.obj [("type", .str typ), ("reqId", .str reqId), ("result", result)])
+
+
+/-- Effective server pin: the durably pinned key, or — only when storage had
+none — the frame-carried key from the configured server (TOFU, persisted via
+`pinUplinkServerKey`, which never overwrites). `none` = no usable pin. -/
+def effectiveServerPin (e : Enrollment.Entry) (j : Json.Value) : IO (Option ByteArray) := do
+  if e.serverPubkeyHex.isEmpty then
+    match (Json.getStr j "serverPubkey").bind GrantWire.hexDecode with
+    | some pk =>
+        if pk.size == 32 then do
+          let _ ← Enrollment.pinUplinkServerKey e.url e.deviceId (hexEncode pk)
+          pure (some pk)
+        else pure none
+    | none => pure none
+  else match GrantWire.hexDecode e.serverPubkeyHex with
+    | some pk => pure (if pk.size == 32 then some pk else none)
+    | none => pure none
 
 
 end Rc.NodePty

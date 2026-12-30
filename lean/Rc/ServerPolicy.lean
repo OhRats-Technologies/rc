@@ -44,7 +44,7 @@ def requirementForRoute (m : Http.Method) (r : Http.Route) : AuthRequirement :=
   | .mcpGrant _ | .authStepUpOptions | .authStepUpVerify | .controlClient _
   | .controlAuthOptions | .controlAuthVerify | .controlGrantPrepare | .controlOpen
   | .wsAuthority _ | .wsAuthoritySync _ => .humanSession
-  | .apiTerminal _ => .stepUpSession
+  | .apiTerminal _ | .deviceUpgrade _ => .stepUpSession
   | .apiMe => if m = .DELETE || m = .PATCH then .humanSession else .authenticated
   | .apiProcesses _ => if m = .POST then .execute else .authenticated
   | .nodeHeartbeat _ | .nodeConnect _ => .nodePop
@@ -61,7 +61,7 @@ def classForRoute (r : Http.Route) : RouteClass :=
   | .index | .pageLogin | .appJs | .pageDevices | .pageDevice _ | .pageAccess _
   | .pageApi | .pageMcp | .pageAccount | .pageSignup => .page
   | .tuiFrame | .apiMe | .apiWorkspaces | .apiWorkspace _ | .apiWorkspaceMembers _
-  | .apiDevices | .apiDevice _ | .apiProcesses _ | .apiTokens | .apiToken _
+  | .apiDevices | .apiDevice _ | .deviceUpgrade _ | .apiProcesses _ | .apiTokens | .apiToken _
   | .apiEvents | .apiTerminal _ | .wsAuthority _ | .wsAuthoritySync _ => .api
   | .authSetupOptions | .authSetupVerify | .authSignupOptions | .authSignupVerify
   | .authLoginOptions | .authLoginVerify | .authLogout | .authQrStart

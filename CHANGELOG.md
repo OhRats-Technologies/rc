@@ -2,6 +2,13 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.25.2] - 2026-12-30
+
+### Added
+- One-click Node update from the website: the device page shows the node's reported version and an **Update** button when it differs from the server version. Clicking (step-up passkey required) sends a server-signed `node.upgrade` frame; the Node verifies pin + expiry + nonce, self-upgrades through the SHA256SUMS-verified `Rc.Upgrade` path, replies, and exits nonzero so launchd/systemd restarts it on the new binary.
+- Nodes report their version on WS connect (`x-rc-version` header), stored on the device record and exposed in the devices API.
+- `rc restart` / `rc service restart` bounce the per-user node service (launchd/systemd).
+
 ## [0.25.1] - 2026-12-30
 
 ### Fixes

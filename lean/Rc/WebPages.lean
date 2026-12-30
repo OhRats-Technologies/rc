@@ -4,6 +4,7 @@ import Rc.Domain
 import Rc.TerminalGate
 import Rc.ServerWebCss
 import Rc.ServerWebHtml
+import Rc.Version
 
 /-!
 # Rc.WebPages: Total Lean `PageState` server-rendered Web UI (zero client-side state drift)
@@ -145,6 +146,10 @@ def renderBody (origin : String) : PageState → String
       renderShell u ws ds origin "devices" "" body
   | .device u ws ds d p devOrigin =>
       let on := isOnline p
+      let verMismatch := decide (!d.version.isEmpty && d.version != Version.rcVersion)
+      let upBtn := if on && verMismatch then
+        "<button class=\"or-button\" id=\"upgradeNodeBtn\" data-dev=\"" ++ htmlEsc d.id ++ "\" data-name=\"" ++ htmlEsc d.name ++ "\">Update</button>"
+        else ""
       let cliSec := if on then
         "<div class=\"section\"><h2>Run command</h2><pre class=\"code-box\">rc run " ++ htmlEsc d.id ++ " -- uname -a</pre>" ++
         "<p class=\"meta\">Use Terminal above for a live shell, or run commands from any CLI signed in to " ++ htmlEsc devOrigin ++ ".</p></div>"
@@ -154,10 +159,11 @@ def renderBody (origin : String) : PageState → String
       let body := "<div class=\"page-head\"><div><p class=\"eyebrow\">Device · " ++ htmlEsc (wsNameOf ws d.workspaceId) ++ "</p>" ++
         "<h1 class=\"page-title\">" ++ htmlEsc d.name ++ "</h1></div><div class=\"head-actions\">" ++
         "<span class=\"stat-pill" ++ (if on then " on" else "") ++ "\"><span class=\"dot" ++ (if on then " on" else "") ++ "\"></span>" ++
-        (if on then "ONLINE" else "OFFLINE") ++ "</span>" ++ renderDeviceTermAction d p ++
+        (if on then "ONLINE" else "OFFLINE") ++ "</span>" ++ renderDeviceTermAction d p ++ upBtn ++
         "<button class=\"or-button danger\" id=\"delDevBtn\" data-dev=\"" ++ htmlEsc d.id ++ "\">Delete</button></div></div>" ++
         "<div id=\"termMount\"></div>" ++
-        "<div class=\"section\"><h2>Identity</h2><p class=\"mono\">ID: " ++ htmlEsc d.id ++ " &nbsp;·&nbsp; Platform: " ++ htmlEsc d.platform ++ "</p></div>" ++
+        "<div class=\"section\"><h2>Identity</h2><p class=\"mono\">ID: " ++ htmlEsc d.id ++ " &nbsp;·&nbsp; Platform: " ++ htmlEsc d.platform ++
+        (if verMismatch then " &nbsp;·&nbsp; Version: " ++ htmlEsc d.version ++ " (latest: " ++ htmlEsc Version.rcVersion ++ ")" else "") ++ "</p></div>" ++
         cliSec
       renderShell u ws ds devOrigin "devices" d.id body
   | .access u ws ds w mems =>

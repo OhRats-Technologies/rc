@@ -13,6 +13,7 @@ import Rc.NonceStore
 import Rc.Auth
 import Rc.AuthControl
 import Rc.NodeFrames
+import Rc.NodeUpgrade
 import Rc.NodeLockStore
 import Rc.LockChain
 import Rc.LockWire
@@ -129,6 +130,49 @@ def handleTerminal (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (ident : 
                             let _ ← RealFFI.fdClose fd
                             pure ()
 
+/-- Web-triggered one-click Node update: step-up gated, server-signed
+`node.upgrade` frame; the Node verifies pin+expiry+nonce, self-upgrades via
+`Rc.Upgrade`, replies, then exits nonzero so the service manager restarts it. -/
+def handleDeviceUpgrade (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (ident : ServerIdentity)
+    (now : WallMs) (authPol : Auth.AuthPolicy) (req : Http.Request)
+    (devId : String) (fd : UInt32) : IO Unit := do
+  match ServerTypes.resolvePrincipal authPol st.auth now req with
+  | some (.session tok sess) =>
+      match AuthControl.mkStepUpSession st.auth now tok with
+      | none => writeRespClose fd (ServerRoutes.errJson 403 "step_up_required")
+      | some _ev =>
+          if !Domain.hasDeviceCap st.domain sess.userId devId Cap.operator then
+            writeRespClose fd (ServerRoutes.errJson 403 "forbidden")
+          else
+            match TerminalGate.openGate devId (← LiveBridge.presenceOf hub devId) with
+            | .rejectedOffline => writeRespClose fd (ServerRoutes.errJson 409 "device_offline")
+            | .attached node =>
+                let nb ← FFI.freshBytes 16
+                if nb.size != 16 then
+                  writeRespClose fd (ServerRoutes.errJson 500 "rng_unavailable")
+                else
+                  let nonce := hexEncode nb
+                  let expiresAt := now.ms + 300000
+                  match FFI.ed25519Sign ident.seed (NodeUpgrade.upgradePayload devId nonce expiresAt) with
+                  | none => writeRespClose fd (ServerRoutes.errJson 500 "signing_failed")
+                  | some sig =>
+                      let frame := Json.stringify (.obj [
+                        ("type", .str "node.upgrade"), ("reqId", .str nonce),
+                        ("deviceId", .str devId), ("nonce", .str nonce),
+                        ("expiresAt", .num (expiresAt : Int)),
+                        ("serverSig", .str (hexEncode sig)),
+                        ("serverPubkey", .str ident.pubHex)])
+                      match ← LiveBridge.callNodeRequest hub node nonce frame 240000 with
+                      | none => writeRespClose fd (ServerRoutes.errJson 504 "node_upgrade_timeout")
+                      | some raw =>
+                          match (Json.parse raw).bind (fun rj => Json.lookup rj "result") with
+                          | some result =>
+                              writeRespClose fd (Http.jsonResponse 200 (Json.stringify result))
+                          | none =>
+                              let err := (Json.parse raw).bind (fun rj => Json.getStr rj "error") |>.getD "node_upgrade_failed"
+                              writeRespClose fd (ServerRoutes.errJson 502 err)
+  | _ => writeRespClose fd (ServerRoutes.errJson 401 "unauthorized")
+
 def handleNodeConnect (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (ident : ServerIdentity)
     (mutex : Std.Mutex ServerTypes.FullState)
     (now : WallMs) (skewMs : Nat) (nonceRef : IO.Ref NonceStore.Registry)
@@ -143,7 +187,16 @@ def handleNodeConnect (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (ident
       if !(← verifyPop d.pubkeyEd25519 now skewMs req nonceRef ("node:" ++ devId)) then
         writeRespClose fd (ServerRoutes.errJson 401 "invalid_node_signature")
       else
-        match WsRelay.upgradeResponse req with
+        do
+          let rawVer := (Http.getHeader req "x-rc-version").getD ""
+          let verOk : Bool := !rawVer.isEmpty && rawVer.length ≤ 32 &&
+            rawVer.toList.all (fun c => decide ('0' ≤ c && c ≤ '9') || decide ('A' ≤ c && c ≤ 'Z') ||
+              decide ('a' ≤ c && c ≤ 'z') || c == '.' || c == '-')
+          if verOk then
+            let _ ← mutex.atomically fun r => r.modify fun cur =>
+              { cur with domain := { cur.domain with devices := cur.domain.devices.map fun dv =>
+                  if dv.id == devId then { dv with version := rawVer } else dv } }
+          match WsRelay.upgradeResponse req with
         | none => writeRespClose fd (ServerRoutes.errJson 400 "websocket_upgrade_required")
         | some upg =>
             if ← RealFFI.socketWrite fd upg then

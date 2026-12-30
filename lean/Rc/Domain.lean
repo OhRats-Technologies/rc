@@ -27,6 +27,7 @@ structure Device where
   platform : String
   pubkeyEd25519 : ByteArray
   lockGen : Nat
+  version : String
 deriving DecidableEq
 
 structure Tombstone where

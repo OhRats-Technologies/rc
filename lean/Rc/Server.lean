@@ -168,6 +168,8 @@ def handleConn (dataDir : String) (mutex : Std.Mutex ServerTypes.FullState)
                   let _ ← RealFFI.fdClose fd
           | .apiTerminal devId =>
               handleTerminal st hub ident now clockSkewMs authPol req devId fd
+          | .deviceUpgrade devId =>
+              handleDeviceUpgrade st hub ident now authPol req devId fd
           | .nodeHeartbeat devId =>
               let resp ← handleHeartbeat st ident now clockSkewMs nodeNonceRef devId req
               let _ ← RealFFI.socketWrite fd (Http.serialize resp)

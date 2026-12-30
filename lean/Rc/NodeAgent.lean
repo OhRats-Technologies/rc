@@ -12,6 +12,7 @@ import Rc.Permit
 import Rc.LiveMcp
 import Rc.NodeLockStore
 import Rc.NodeFrames
+import Rc.Version
 import Rc.NonceStore
 
 /-!
@@ -97,7 +98,8 @@ def connectWs (e : Enrollment.Entry) : IO (Except String (UInt32 × ByteArray)) 
             s!"GET /api/v1/node/connect/{e.deviceId} HTTP/1.1\r\n" ++
             s!"Host: {hostHdr}\r\n" ++ authHdrs ++
             "Upgrade: websocket\r\nConnection: Upgrade\r\n" ++
-            s!"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: rc-lean\r\n\r\n"
+            s!"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: rc-lean\r\n" ++
+            s!"X-RC-Version: {Version.rcVersion}\r\n\r\n"
           if !(← RealFFI.tlsWrite h req.toUTF8) then
             let _ ← RealFFI.tlsClose h
             return .error "handshake write failed"

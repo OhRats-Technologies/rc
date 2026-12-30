@@ -12,6 +12,7 @@ import Rc.Permit
 import Rc.LiveMcp
 import Rc.LiveImage
 import Rc.NodePty
+import Rc.NodeUpgrade
 import Rc.NodeLockStore
 import Rc.NonceStore
 
@@ -47,20 +48,6 @@ def mkProcEnv : IO LiveMcp.ProcEnv := do
 abbrev NodeCtx := Enrollment.Entry × LiveMcp.ProcEnv × LockRef ×
   IO.Ref (Option ActivePty) × PtyGrantRef × Permit.ClockPolicy × IO.Ref NonceStore.Registry
 
-def sendMasked (h : UInt32) (op : WsRelay.WsOpcode) (payload : ByteArray) : IO Bool := do
-  let mask ← FFI.freshBytes 4
-  RealFFI.tlsWrite h (WsRelay.encodeClientFrame op payload mask)
-
-def sendJson (h : UInt32) (v : Json.Value) : IO Unit := do
-  let _ ← sendMasked h .text (Json.stringify v).toUTF8
-  pure ()
-
-def replyErr (h : UInt32) (typ reqId err : String) : IO Unit :=
-  sendJson h (.obj [("type", .str typ), ("reqId", .str reqId), ("error", .str err)])
-
-def replyResult (h : UInt32) (typ reqId : String) (result : Json.Value) : IO Unit :=
-  sendJson h (.obj [("type", .str typ), ("reqId", .str reqId), ("result", result)])
-
 def decodeChain (j : Json.Value) : Option (LockChain.WorkspaceChain × ByteArray) := do
   let initial ← (Json.lookup j "initial").bind LockWire.decSnapshot
   let wsId ← Json.getStr j "workspaceId"
@@ -69,22 +56,6 @@ def decodeChain (j : Json.Value) : Option (LockChain.WorkspaceChain × ByteArray
   let trs ← (Json.getArr j "transitions").bind (fun xs => xs.mapM LockWire.decTransition)
   let sig ← (Json.getStr j "sig").bind GrantWire.hexDecode
   pure (⟨wsId, initial, origin, rpId, trs⟩, sig)
-
-/-- Effective server pin: the durably pinned key, or — only when storage had
-none — the frame-carried key from the configured server (TOFU, persisted via
-`pinUplinkServerKey`, which never overwrites). `none` = no usable pin. -/
-def effectiveServerPin (e : Enrollment.Entry) (j : Json.Value) : IO (Option ByteArray) := do
-  if e.serverPubkeyHex.isEmpty then
-    match (Json.getStr j "serverPubkey").bind GrantWire.hexDecode with
-    | some pk =>
-        if pk.size == 32 then do
-          let _ ← Enrollment.pinUplinkServerKey e.url e.deviceId (hexEncode pk)
-          pure (some pk)
-        else pure none
-    | none => pure none
-  else match GrantWire.hexDecode e.serverPubkeyHex with
-    | some pk => pure (if pk.size == 32 then some pk else none)
-    | none => pure none
 
 def applyLockSync (e : Enrollment.Entry) (lockRef : LockRef) (j : Json.Value) (pk : ByteArray) : IO Unit := do
   match decodeChain j with
@@ -102,7 +73,7 @@ def applyLockSync (e : Enrollment.Entry) (lockRef : LockRef) (j : Json.Value) (p
               else IO.eprintln s!"rc-node [{e.deviceId}]: lock persist failed, sync not adopted"
 
 def handleLockSync (e : Enrollment.Entry) (lockRef : LockRef) (j : Json.Value) : IO Unit := do
-  match ← effectiveServerPin e j with
+  match ← NodePty.effectiveServerPin e j with
   | some pk => applyLockSync e lockRef j pk
   | none => IO.eprintln s!"rc-node [{e.deviceId}]: lock.sync ignored (no valid pinned server key; re-enroll)"
 
@@ -141,28 +112,28 @@ def handleToolFrame (e : Enrollment.Entry) (env : LiveMcp.ProcEnv) (lockRef : Lo
   let now : WallMs := ⟨← FFI.nowMs⟩
   let reqCap := if typ == "process.status" then Cap.mcpObserve else Cap.mcpTerminal
   match ← verifyGrantFrame e lockRef nonceRef clk now j reqCap with
-  | none => replyErr h (resultTypeOf typ) reqId "grant_not_recognized"
+  | none => NodePty.replyErr h (resultTypeOf typ) reqId "grant_not_recognized"
   | some (owner, nonce) =>
       if typ == "exec.run" then
         let argv := Json.getStrs j "argv"
         let cwd := (Json.getStr j "cwd").getD ""
         let idem := (Json.getStr j "idempotency_key").bind fun s => if s.isEmpty then none else some s
         match ← LiveMcp.runProcessOwned env owner e.deviceId argv cwd idem with
-        | .error er => replyErr h "exec.result" reqId er
+        | .error er => NodePty.replyErr h "exec.result" reqId er
         | .ok proc =>
             let waitMs := min ((Json.getNat j "waitSeconds").getD 0) 60 * 1000
             if waitMs > 0 then LiveMcp.waitForProc env owner e.deviceId proc.id waitMs else pure ()
             match ← LiveMcp.readStatusOwned env owner e.deviceId proc.id 0 65536 with
-            | .error er => replyErr h "exec.result" reqId er
-            | .ok obj => replyResult h "exec.result" reqId obj
+            | .error er => NodePty.replyErr h "exec.result" reqId er
+            | .ok obj => NodePty.replyResult h "exec.result" reqId obj
       else if typ == "process.status" then
         let pid := (Json.getStr j "processId").getD ""
         let waitMs := min ((Json.getNat j "waitSeconds").getD 0) 60 * 1000
         if waitMs > 0 then LiveMcp.waitForProc env owner e.deviceId pid waitMs else pure ()
         match ← LiveMcp.readStatusOwned env owner e.deviceId pid
             ((Json.getNat j "cursor").getD 0) ((Json.getNat j "maxBytes").getD 65536) with
-        | .error er => replyErr h "process.result" reqId er
-        | .ok obj => replyResult h "process.result" reqId obj
+        | .error er => NodePty.replyErr h "process.result" reqId er
+        | .ok obj => NodePty.replyResult h "process.result" reqId obj
       else if typ == "process_input" then
         let pid := (Json.getStr j "processId").getD ""
         let dataStr := (Json.getStr j "data").getD ""
@@ -170,30 +141,30 @@ def handleToolFrame (e : Enrollment.Entry) (env : LiveMcp.ProcEnv) (lockRef : Lo
             (WebAuthn.decodeBase64 dataStr).getD ByteArray.empty else dataStr.toUTF8
         match ← LiveMcp.writeInputOwned env owner e.deviceId pid bytes
             ((Json.getBool j "eof").getD false) nonce with
-        | .error er => replyErr h "process.result" reqId er
-        | .ok n => replyResult h "process.result" reqId (.obj [
+        | .error er => NodePty.replyErr h "process.result" reqId er
+        | .ok n => NodePty.replyResult h "process.result" reqId (.obj [
             ("deviceId", .str e.deviceId), ("processId", .str pid),
             ("acceptedBytes", .num (n : Int)), ("stdinClosed", .bool ((Json.getBool j "eof").getD false))])
       else if typ == "process_cancel" then
         let pid := (Json.getStr j "processId").getD ""
         let sigName := (Json.getStr j "signal").getD "TERM"
         match ← LiveMcp.cancelOwned env owner e.deviceId pid sigName nonce with
-        | .error er => replyErr h "process.result" reqId er
-        | .ok _ => replyResult h "process.result" reqId (.obj [
+        | .error er => NodePty.replyErr h "process.result" reqId er
+        | .ok _ => NodePty.replyResult h "process.result" reqId (.obj [
             ("processId", .str pid), ("signal", .str sigName), ("accepted", .bool true)])
       else if typ == "image.view" then
         let path := (Json.getStr j "path").getD ""
         let home := (← IO.getEnv "HOME").getD "."
         match ← LiveImage.viewImageFile home path 8388608 with
-        | .error er => replyErr h "image.result" reqId er
+        | .error er => NodePty.replyErr h "image.result" reqId er
         | .ok (mime, bytes, size) =>
             let structured : Json.Value := .obj [("deviceId", .str e.deviceId), ("path", .str path),
               ("mimeType", .str mime), ("sizeBytes", .num (size : Int))]
             let b64 := WebAuthn.encodeBase64Std bytes
-            sendJson h (.obj [("type", .str "image.result"), ("reqId", .str reqId),
+            NodePty.sendJson h (.obj [("type", .str "image.result"), ("reqId", .str reqId),
               ("result", structured),
               ("content", .arr [.obj [("type", .str "image"), ("data", .str b64), ("mimeType", .str mime)]])])
-      else replyErr h (resultTypeOf typ) reqId "unknown_frame"
+      else NodePty.replyErr h (resultTypeOf typ) reqId "unknown_frame"
 
 /-- Canonical payload signed by the pinned server key for HTTP API/CLI exec frames.
 Binds device, nonce, owner, expiry, and argv/cwd hash. Node verifies signature,
@@ -212,7 +183,7 @@ def handleServerExec (e : Enrollment.Entry) (env : LiveMcp.ProcEnv) (lockRef : L
   let ownerUser := (Json.getStr j "ownerUser").getD ""
   let expiresAt := (Json.getNat j "expiresAt").getD 0
   let now : WallMs := ⟨← FFI.nowMs⟩
-  match ← effectiveServerPin e j, (Json.getStr j "serverSig").bind GrantWire.hexDecode,
+  match ← NodePty.effectiveServerPin e j, (Json.getStr j "serverSig").bind GrantWire.hexDecode,
         ← lockRef.get with
   | some pk, some sig, some (vs, _, _, _) =>
       let sigOk := pk.size = 32 && !nonce.isEmpty && !ownerUser.isEmpty && now.ms < expiresAt &&
@@ -221,15 +192,15 @@ def handleServerExec (e : Enrollment.Entry) (env : LiveMcp.ProcEnv) (lockRef : L
       if sigOk && lockOk && (← NonceStore.claimIO nonceRef now.ms (expiresAt - now.ms) "server-exec" nonce) then
         let owner : LiveMcp.ProcOwner := ⟨ownerUser, "api", "server-exec"⟩
         match ← LiveMcp.runProcessOwned env owner e.deviceId argv cwd none with
-        | .error er => replyErr h "exec.result" reqId er
+        | .error er => NodePty.replyErr h "exec.result" reqId er
         | .ok proc =>
             let waitMs := min ((Json.getNat j "waitSeconds").getD 0) 60 * 1000
             if waitMs > 0 then LiveMcp.waitForProc env owner e.deviceId proc.id waitMs else pure ()
             match ← LiveMcp.readStatusOwned env owner e.deviceId proc.id 0 65536 with
-            | .error er => replyErr h "exec.result" reqId er
-            | .ok obj => replyResult h "exec.result" reqId obj
-      else replyErr h "exec.result" reqId "server_signature_invalid"
-  | _, _, _ => replyErr h "exec.result" reqId "server_signature_invalid"
+            | .error er => NodePty.replyErr h "exec.result" reqId er
+            | .ok obj => NodePty.replyResult h "exec.result" reqId obj
+      else NodePty.replyErr h "exec.result" reqId "server_signature_invalid"
+  | _, _, _ => NodePty.replyErr h "exec.result" reqId "server_signature_invalid"
 
 def handleTextMsg (ctx : NodeCtx) (h : UInt32) (txt : String) : IO Unit := do
   let (e, env, lockRef, ptyRef, ptyGrantRef, clk, nonceRef) := ctx
@@ -271,6 +242,7 @@ def handleTextMsg (ctx : NodeCtx) (h : UInt32) (txt : String) : IO Unit := do
               else pure ()
           | _, _ => pure ()
       | "exec.server" => handleServerExec e env lockRef nonceRef h j
+      | "node.upgrade" => NodeUpgrade.handleUpgrade e nonceRef h j
       | "exec.run" | "process.status" | "process_input" | "process_cancel" | "image.view" =>
           handleToolFrame e env lockRef nonceRef clk h j ((Json.getStr j "type").getD "")
       | _ => pure ()

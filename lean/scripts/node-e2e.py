@@ -431,6 +431,32 @@ def main():
         assert "LIVE_NODE_E2E_OK" in out, repr(out)
         print("E2E 3 (Ed25519 Node PoP 401->101 + signed heartbeat + PTY + Ctrl-C + resize + term.close): OK")
 
+        # Node version reporting via WS connect header -> devices API + page identity storage.
+        bin_ver = subprocess.check_output([BIN, "version"]).decode().split()[1]
+        _devs = json.loads(req("GET", "/api/v1/devices", headers=auth_h)[1])["devices"]
+        _mine = [d for d in _devs if d["id"] == dev_id][0]
+        assert _mine.get("version") == bin_ver, _mine
+        print(f"E2E 3b (node version reported + stored: {_mine.get('version')}): OK")
+
+        # Web-triggered upgrade endpoint guards: unauthenticated 401; offline device 409.
+        assert req("POST", f"/api/v1/devices/{dev_id}/upgrade", {})[0] == 401
+        _off_code = json.loads(req("POST", "/api/v1/enroll/start", {"name": "never-online", "platform": "Linux / amd64", "pubkey": pub_hex})[1])["code"]
+        _off_id = json.loads(req("POST", "/api/v1/enroll/approve", {"code": _off_code, "workspaceId": ws_id}, headers=auth_h)[1])["deviceId"]
+        assert req("POST", f"/api/v1/devices/{_off_id}/upgrade", {}, headers=auth_h)[0] == 409
+        print("E2E 3c (upgrade endpoint guards: unauth 401, offline 409): OK")
+
+        # Live signed node.upgrade frame when the running binary is already latest:
+        # node verifies pin+expiry+nonce, replies ok without replacing/exiting.
+        _chk = subprocess.run([BIN, "upgrade", "--check"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if "up to date" in _chk.stdout:
+            st, raw, _ = req("POST", f"/api/v1/devices/{dev_id}/upgrade", {}, headers=auth_h)
+            _up = json.loads(raw)
+            assert st == 200 and _up.get("ok") is True and _up.get("replaced") is False, (st, raw)
+            assert node.poll() is None, "node exited after already-latest upgrade"
+            print("E2E 3d (signed node.upgrade already-latest round-trip, node survives): OK")
+        else:
+            print(f"E2E 3d (signed node.upgrade live leg skipped: upgrade --check says: {_chk.stdout.strip()[:120]})")
+
         # 4. Real remote exact-argv exec over NodeAgent WS (HTTP API + CLI `rc run DEV -- ARGV` +
         #    MCP SDK discovery-only smoke + real OAuth consent flow + official SDK Client session)
         st, raw, _ = req("POST", f"/api/v1/processes/{dev_id}", {"argv": ["/bin/echo", "REMOTE_HTTP_OK"]}, headers=auth_h)

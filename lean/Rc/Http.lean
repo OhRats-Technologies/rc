@@ -55,6 +55,7 @@ inductive Route where
   | apiWorkspaceMembers (wsId : String)
   | apiDevices
   | apiDevice (deviceId : String)
+  | deviceUpgrade (deviceId : String)
   | apiProcesses (deviceId : String)
   | apiTokens
   | apiToken (keyId : String)
@@ -175,6 +176,7 @@ def route (req : Request) : Route :=
     | ["", "workspaces", wsId, "access"] => if wsId.isEmpty then .notFound else .pageAccess wsId
     | ["", "api", "v1", "workspaces", wsId] => if wsId.isEmpty then .notFound else .apiWorkspace wsId
     | ["", "api", "v1", "workspaces", wsId, "members"] => if wsId.isEmpty then .notFound else .apiWorkspaceMembers wsId
+    | ["", "api", "v1", "devices", id, "upgrade"] => if id.isEmpty then .notFound else .deviceUpgrade id
     | ["", "api", "v1", "devices", id] => if id.isEmpty then .notFound else .apiDevice id
     | ["", "api", "v1", "processes", dev] => if dev.isEmpty then .notFound else .apiProcesses dev
     | ["", "api", "v1", "tokens", id] => if id.isEmpty then .notFound else .apiToken id

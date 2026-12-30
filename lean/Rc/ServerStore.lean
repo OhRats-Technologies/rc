@@ -169,12 +169,13 @@ theorem decWs_encWs (w : Domain.Workspace) : decWs (encWs w) = some w := by
 
 def encDev (d : Domain.Device) : Value :=
   .obj [("id", .str d.id), ("ws", .str d.workspaceId), ("name", .str d.name),
-        ("plat", .str d.platform), ("pk", .str (hexEncode d.pubkeyEd25519)), ("gen", .num (d.lockGen : Int))]
+        ("plat", .str d.platform), ("pk", .str (hexEncode d.pubkeyEd25519)), ("gen", .num (d.lockGen : Int)),
+        ("ver", .str d.version)]
 
 private def decDevGen (strict : Bool) (v : Value) : Option Domain.Device := do
   let id ← getStr v "id"; let ws ← getStr v "ws"; let name ← getStr v "name"
   let plat ← strField strict v "plat" "linux"; let pk ← hexField strict v "pk"
-  let gen ← natField strict v "gen" 0; pure ⟨id, ws, name, plat, pk, gen⟩
+  let gen ← natField strict v "gen" 0; let ver ← strField strict v "ver" ""; pure ⟨id, ws, name, plat, pk, gen, ver⟩
 
 def decDev (v : Value) : Option Domain.Device := decDevGen true v
 def decDevLegacy (v : Value) : Option Domain.Device := decDevGen false v

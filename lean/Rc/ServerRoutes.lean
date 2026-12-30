@@ -248,6 +248,7 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
     | .nodeHeartbeat _ | .nodeConnect _ | .apiEvents | .apiTerminal _ | .mcp =>
         (st, errJson 409 "handled_by_live_io")
     | .controlPipe _ => (st, errJson 404 "not_found")
+    | .deviceUpgrade _ => (st, errJson 404 "not_found")
     | .notFound => (st, errJson 404 "not_found")
 
 /-! ### Theorems -/

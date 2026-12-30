@@ -203,4 +203,30 @@ def runUpgrade (checkOnly : Bool) : IO UInt32 := do
         IO.eprintln s!"rc upgrade: refusing unrecognized version {tag}"
         pure 1
 
+/-- Programmatic latest-release upgrade for the Node `node.upgrade` frame:
+returns the resulting version. `Except` (not exit codes) so the Node agent
+can reply to the server before restarting itself on the new binary. -/
+def upgradeToLatest : IO (Except String String) := do
+  match ← fetchLatestTag defaultRepo with
+  | .error e => pure (.error e)
+  | .ok tag =>
+      let latest := stripV tag
+      if versionGt latest currentVersion then
+        match ← detectAsset with
+        | none => pure (.error "unsupported platform")
+        | some asset =>
+            let baseUrl := s!"https://github.com/{defaultRepo}/releases/download/{tag}"
+            match ← fetchText s!"{baseUrl}/SHA256SUMS" with
+            | .error e => pure (.error e)
+            | .ok sums =>
+                match parseChecksumFor sums asset with
+                | none => pure (.error "no valid checksum for asset in SHA256SUMS")
+                | some expectedHash =>
+                    match ← stageAndReplace asset baseUrl expectedHash latest with
+                    | .error e => pure (.error e)
+                    | .ok () => pure (.ok latest)
+      else if versionEq latest currentVersion || latest == currentVersion then
+        pure (.ok currentVersion)
+      else pure (.error "refusing downgrade or unrecognized latest version")
+
 end Rc.Upgrade

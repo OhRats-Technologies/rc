@@ -48,6 +48,7 @@ import Rc.HttpClient
 import Rc.Upgrade
 import Rc.NodeLockStore
 import Rc.NodePty
+import Rc.NodeUpgrade
 import Rc.NodeFrames
 import Rc.NodeAgent
 import Rc.Exec
