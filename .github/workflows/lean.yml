@@ -27,11 +27,16 @@ jobs:
         run: lake build Rc
       - name: Axiom gate (no sorry, allowlisted axioms only)
         run: sh lean/scripts/check-axioms.sh
-      - name: Build executable, smoke test, and user journeys
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.4"
+      - run: bun install --frozen-lockfile
+      - name: Build executable, smoke test, and user journeys + node E2E
         run: |
           sh lean/scripts/build-exe.sh
           sh lean/scripts/smoke.sh dist/rc 18099
           python3 lean/scripts/user-journeys.py dist/rc 18110
+          python3 lean/scripts/node-e2e.py dist/rc 18125
 
   web:
     name: web (typecheck, tests, client build)
