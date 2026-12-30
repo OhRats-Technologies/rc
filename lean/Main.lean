@@ -30,7 +30,8 @@ def helpText : String :=
   "  rc logout                       clear CLI session\n" ++
   "  rc devices                      list enrolled computers\n" ++
   "  rc enroll [--url URL] [--name N] enroll this computer\n" ++
-  "  rc service install|start|stop|status|uninstall\n" ++
+  "  rc service install|start|stop|restart|status|uninstall\n" ++
+  "  rc restart                      alias for rc service restart\n" ++
   "  rc serve [PORT] [--public]      run server + Web UI + MCP (default :8080)\n" ++
   "  rc run [--state-dir DIR]        run node daemon in foreground\n" ++
   "  rc run DEVICE -- ARGV...        run exact command on device\n" ++

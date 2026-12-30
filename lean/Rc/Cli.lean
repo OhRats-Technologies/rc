@@ -75,8 +75,9 @@ def parseArgs : List String → Except ParseError Command
   | ["enroll", "--name", nm] => .ok (.enroll none (some nm))
   | ["enroll", "--url", url, "--name", nm] => .ok (.enroll (some url) (some nm))
   | ["enroll", "--name", nm, "--url", url] => .ok (.enroll (some url) (some nm))
+  | ["restart"] => .ok (.service "restart")
   | ["service", act] =>
-      if act == "install" || act == "start" || act == "stop" || act == "status" || act == "uninstall" then
+      if act == "install" || act == "start" || act == "stop" || act == "restart" || act == "status" || act == "uninstall" then
         .ok (.service act)
       else .error (.invalidArg "service action" act)
   | ["service"] => .ok (.service "status")
@@ -90,6 +91,8 @@ def parseErrorText : ParseError → String
 example : parseArgs [] = .ok (.tui none) := rfl
 example : parseArgs ["version"] = .ok .version := rfl
 example : parseArgs ["upgrade"] = .ok (.upgrade false) := rfl
+example : parseArgs ["restart"] = .ok (.service "restart") := rfl
+example : parseArgs ["service", "restart"] = .ok (.service "restart") := rfl
 example : parseArgs ["upgrade", "--check"] = .ok (.upgrade true) := rfl
 example : parseArgs ["update"] = .ok (.upgrade false) := rfl
 example : parseArgs ["update", "--check"] = .ok (.upgrade true) := rfl

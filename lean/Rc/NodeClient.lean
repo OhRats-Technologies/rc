@@ -228,6 +228,11 @@ def runService (action : String) : IO UInt32 := do
         else do IO.println s!"Installed and started launchd agent: {plist}"; pure 0
     | "start" => let _ ← IO.Process.output { cmd := "launchctl", args := #["load", "-w", plist] }; IO.println "Started"; pure 0
     | "stop" => let _ ← IO.Process.output { cmd := "launchctl", args := #["unload", plist] }; IO.println "Stopped"; pure 0
+    | "restart" =>
+        let _ ← IO.Process.output { cmd := "launchctl", args := #["unload", plist] }
+        let r ← IO.Process.output { cmd := "launchctl", args := #["load", "-w", plist] }
+        if r.exitCode != 0 then do IO.eprintln s!"rc service: launchctl failed: {r.stderr} (run `rc service install` first)"; pure 1
+        else do IO.println "Restarted"; pure 0
     | "uninstall" =>
         let _ ← IO.Process.output { cmd := "launchctl", args := #["unload", plist] }
         try IO.FS.removeFile plist catch _ => pure ()
@@ -251,6 +256,10 @@ def runService (action : String) : IO UInt32 := do
         pure 0
     | "start" => let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "start", "rc.service"] }; IO.println "Started"; pure 0
     | "stop" => let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "stop", "rc.service"] }; IO.println "Stopped"; pure 0
+    | "restart" =>
+        let r ← IO.Process.output { cmd := "systemctl", args := #["--user", "restart", "rc.service"] }
+        if r.exitCode != 0 then do IO.eprintln s!"rc service: systemctl failed: {r.stderr} (run `rc service install` first)"; pure 1
+        else do IO.println "Restarted"; pure 0
     | "uninstall" =>
         let _ ← IO.Process.output { cmd := "systemctl", args := #["--user", "disable", "--now", "rc.service"] }
         try IO.FS.removeFile unit catch _ => pure ()
