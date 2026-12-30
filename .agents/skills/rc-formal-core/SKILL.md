@@ -78,4 +78,5 @@ Model side-effecting transitions as finite typed `Prog α` trees over `Op : Type
 - **No UI/CLI slop copy:** keep terminal and web copy terse and factual; never repeat technical disclaimers in headings or chrome.
 - **2D Cell Grid for TUI:** render into a bounds-safe `Rc.Grid` (`x < cols ∧ y < rows`) with run-length SGR escapes and synchronized output (`\x1b[?2026h`…`\x1b[?2026l`), never raw ANSI string concatenation.
 - Compile one module at a time during parallel work (`lean/scripts/build-module.sh Rc.<Module>`).
-- Before merge: run `lean/scripts/check-axioms.sh`, `scripts/check-source-size.sh`, `lean/scripts/build-exe.sh`, `lean/scripts/smoke.sh`, and restart-persistence smoke tests.
+- Before merge: run `lean/scripts/check-axioms.sh`, `scripts/check-source-size.sh`, `lean/scripts/build-exe.sh`, `lean/scripts/smoke.sh`, `lean/scripts/user-journeys.py`, AND `lean/scripts/node-e2e.py` (real outbound NodeAgent Ed25519 PoP + PTY + remote exec + restart persistence + 410 cleanup + `node --check` on live served JS).
+- Before reporting a release or deploy complete: actively watch `gh run list`, verify `gh release view <tag>` has all assets live, verify `rc upgrade --check` resolves the new release, and verify `ssh coolify` is running the exact pushed commit healthy. Never ship gaps or hand back "next steps" you can finish immediately.
