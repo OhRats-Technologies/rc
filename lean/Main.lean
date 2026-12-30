@@ -36,6 +36,7 @@ def helpText : String :=
   "  rc run DEVICE -- ARGV...        run exact command on device\n" ++
   "  rc pair [--url URL]             print pairing QR + URL\n" ++
   "  rc upgrade [--check]            check or install latest release\n" ++
+  "  rc update [--check]             alias for rc upgrade\n" ++
   "  rc doctor [--state-dir DIR]     check local state directory\n" ++
   "  rc version | -v | --help        version or usage\n"
 

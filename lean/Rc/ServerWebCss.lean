@@ -35,6 +35,14 @@ def stylesheet : String :=
   ".field select option{background:var(--or-surface);color:var(--or-text)}" ++
   ".field input:focus,.field select:focus{border-bottom-color:var(--or-text)}" ++
   ".field input::placeholder{color:var(--or-text-subtle)}" ++
+  ".field label.check-label{display:flex;flex-direction:row;align-items:flex-start;gap:10px;" ++
+  "font-family:inherit;font-size:14px;letter-spacing:0;text-transform:none;color:var(--or-text);" ++
+  "line-height:1.45;cursor:pointer}" ++
+  ".field input[type=checkbox]{width:16px;height:16px;flex:none;margin-top:2px;padding:0;" ++
+  "border:0;accent-color:var(--or-text)}" ++
+  ".form-actions{display:flex;gap:10px;align-items:stretch}" ++
+  ".form-actions .or-button.full{flex:1;width:auto}" ++
+  ".meta .mono{overflow-wrap:anywhere}" ++
   "details.tok-opt{font-family:var(--or-font-mono);font-size:12px;color:var(--or-text-muted)}" ++
   "details.tok-opt summary{cursor:pointer;list-style:none;user-select:none}" ++
   "details.tok-opt summary:hover{color:var(--or-text)}" ++

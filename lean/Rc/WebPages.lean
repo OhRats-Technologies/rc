@@ -207,13 +207,13 @@ def renderBody (origin : String) : PageState → String
       "<h1 class=\"auth-title\">Allow " ++ htmlEsc clientName ++ " to access RC MCP</h1>" ++
       "<p class=\"meta\">It will send you to <span class=\"mono\">" ++ htmlEsc redirectUri ++ "</span></p>" ++
       "<p class=\"meta\">Review the access this client is requesting, then approve or cancel.</p>" ++
-      "<form data-mcp-form method=\"post\" action=\"/oauth/authorize/approve\">" ++
+      "<form class=\"auth-form\" data-mcp-form method=\"post\" action=\"/oauth/authorize/approve\">" ++
       "<input type=\"hidden\" name=\"request_id\" value=\"" ++ htmlEsc reqId ++ "\">" ++
-      "<div class=\"field\"><label><input type=\"checkbox\" name=\"scope\" value=\"mcp:observe\"" ++ obsChk ++ "> Observe — list machines and read process output</label></div>" ++
-      "<div class=\"field\"><label><input type=\"checkbox\" name=\"scope\" value=\"mcp:terminal\"> Terminal — run and control processes (requires an Owner passkey grant)</label></div>" ++
+      "<div class=\"field\"><label class=\"check-label\"><input type=\"checkbox\" name=\"scope\" value=\"mcp:observe\"" ++ obsChk ++ "><span>Observe — list machines and read process output</span></label></div>" ++
+      "<div class=\"field\"><label class=\"check-label\"><input type=\"checkbox\" name=\"scope\" value=\"mcp:terminal\"><span>Terminal — run and control processes (requires an Owner passkey grant)</span></label></div>" ++
       "<div class=\"field\"><label for=\"mcpLifetime\">Grant lifetime</label><select name=\"lifetime\" id=\"mcpLifetime\">" ++ ltOpts ++ "</select></div>" ++
-      "<button class=\"or-button full\" type=\"submit\">Approve</button>" ++
-      "<button class=\"or-button\" type=\"button\" data-mcp-cancel>Cancel</button>" ++
+      "<div class=\"form-actions\"><button class=\"or-button full\" type=\"submit\">Approve</button>" ++
+      "<button class=\"or-button ghost\" type=\"button\" data-mcp-cancel>Cancel</button></div>" ++
       "<p class=\"err\" data-mcp-error></p></form></div></main>"
 
 def renderDocument (ps : PageState) (origin : String := "https://rc.ohrats.party") : String :=

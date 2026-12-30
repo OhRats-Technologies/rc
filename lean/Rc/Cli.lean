@@ -64,6 +64,8 @@ def parseArgs : List String → Except ParseError Command
   | ["doctor", "--state-dir", dir] => .ok (.doctor (some dir))
   | ["upgrade"] => .ok (.upgrade false)
   | ["upgrade", "--check"] => .ok (.upgrade true)
+  | ["update"] => .ok (.upgrade false)
+  | ["update", "--check"] => .ok (.upgrade true)
   | ["login"] => .ok (.login none)
   | ["login", "--url", url] => .ok (.login (some url))
   | ["logout"] => .ok .logout
@@ -89,6 +91,8 @@ example : parseArgs [] = .ok (.tui none) := rfl
 example : parseArgs ["version"] = .ok .version := rfl
 example : parseArgs ["upgrade"] = .ok (.upgrade false) := rfl
 example : parseArgs ["upgrade", "--check"] = .ok (.upgrade true) := rfl
+example : parseArgs ["update"] = .ok (.upgrade false) := rfl
+example : parseArgs ["update", "--check"] = .ok (.upgrade true) := rfl
 example : parseArgs ["run", "dev", "--", "/bin/echo", "hi"] =
     .ok (.execRun "dev" ["/bin/echo", "hi"]) := rfl
 example : parseArgs ["serve"] = .ok (.serve none false) := rfl
