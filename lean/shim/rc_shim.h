@@ -1,10 +1,9 @@
 /* rc_shim.h -- C ABI for the Lean @[extern] native shim (POSIX v1).
  *
  * Boundary philosophy (lean/Rc/FFI.lean): OS effects are assumed, never
- * proved in Lean; this file is the native side of that assumption for
- * spawn/pipes, durability, locking, stat, and sockets. Crypto/clock/RNG
- * externs (Rc.FFI, OpenSSL EVP) are declared at the bottom of this file
- * and implemented in rc_crypto.c / rc_crypto_asym.c.
+ * proved in Lean; this file is the native side for spawn/pipes, durability,
+ * locking, stat, and sockets. Crypto/clock/RNG/base64 externs (Rc.FFI) are
+ * declared at the bottom, implemented in rc_crypto*.c and rc_b64.c.
  *
  * Shim contract (lean/Rc/Runtime.lean): an op acks (true/some) only after
  * its durability/delivery obligation is met; false/none = not done.
@@ -251,14 +250,12 @@ lean_obj_res rc_pty_resize(uint32_t pid, uint32_t cols, uint32_t rows);
 lean_obj_res rc_sleep_ms(uint32_t ms);
 lean_obj_res rc_poll_fd(uint32_t fd, uint32_t timeoutMs);
 
-/* Crypto externs (Rc.FFI @[extern] table; implemented in rc_crypto.c
- * and rc_crypto_asym.c over OpenSSL EVP/libcrypto; link -lcrypto).
- * ABI differs by Lean type: PURE externs return the bare result
- * (ByteArray / Option ctor); PURE Bool-returning externs return a
- * plain uint8_t 0/1 (Lean scalar ABI -- NOT a boxed object, see the
- * rc_ffi_ed25519_verify declaration below); IO externs (now_ms,
- * fresh_bytes) return lean_io_result_mk_ok(...). See FFI.lean for
- * the per-function contracts (lengths, failure = empty/none/false).
+/* Crypto externs (Rc.FFI @[extern] table; rc_crypto.c / rc_crypto_asym.c
+ * over OpenSSL EVP/libcrypto, rc_b64.c for base64; link -lcrypto).
+ * ABI: PURE externs return the bare result (ByteArray / Option ctor /
+ * String); PURE Bool externs return plain uint8_t 0/1 (scalar ABI, NOT
+ * a boxed object); IO externs return lean_io_result_mk_ok(...).
+ * See FFI.lean for the per-function contracts (failure = empty/none/"").
  *   rc_ffi_sha256(b:ByteArray) : ByteArray            -- 32 bytes
  *   rc_ffi_sha512(b:ByteArray) : ByteArray            -- 64 bytes
  *   rc_ffi_sha1(b:ByteArray) : ByteArray              -- 20 bytes
@@ -274,6 +271,8 @@ lean_obj_res rc_poll_fd(uint32_t fd, uint32_t timeoutMs);
  *   rc_ffi_aes_gcm_open(key,nonce,aad,ct:ByteArray) : Option ByteArray
  *   rc_ffi_now_ms(void) : IO Nat                      -- via io_result
  *   rc_ffi_fresh_bytes(n:Nat) : IO ByteArray          -- via io_result
+ *   rc_ffi_base64_encode_std/url(b:ByteArray) : String -- RFC 4648 std/url
+ *   rc_ffi_base64_decode(s:String) : Option ByteArray  -- lenient
  */
 lean_obj_res rc_ffi_sha256(lean_obj_arg b);
 lean_obj_res rc_ffi_sha512(lean_obj_arg b);
@@ -293,5 +292,8 @@ lean_obj_res rc_ffi_aes_gcm_open(lean_obj_arg key, lean_obj_arg nonce,
                                  lean_obj_arg aad, lean_obj_arg ct);
 lean_obj_res rc_ffi_now_ms(void);
 lean_obj_res rc_ffi_fresh_bytes(lean_obj_arg n);
+lean_obj_res rc_ffi_base64_encode_std(lean_obj_arg b);
+lean_obj_res rc_ffi_base64_encode_url(lean_obj_arg b);
+lean_obj_res rc_ffi_base64_decode(lean_obj_arg s);
 
 #endif /* RC_SHIM_H */

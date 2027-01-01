@@ -43,7 +43,7 @@ RC_SKIP_GUARD=1 sh scripts/check-axioms.sh
 
 prefix=$(lean --print-prefix)
 mkdir -p .lake/build/ir .lake/build/bin
-for f in rc_durability rc_spawn rc_pty rc_socket rc_tty; do
+for f in rc_durability rc_spawn rc_pty rc_socket rc_tty rc_b64; do
   cc -O2 -I"$prefix/include" -c "shim/$f.c" -o ".lake/build/ir/$f.o"
 done
 # Crypto shim (Rc.FFI externs) needs OpenSSL libcrypto headers/libs:
@@ -93,7 +93,7 @@ MACOSX_DEPLOYMENT_TARGET=99.0 "$prefix/bin/clang" \
   .lake/build/ir/rc_durability.o .lake/build/ir/rc_spawn.o \
   .lake/build/ir/rc_pty.o .lake/build/ir/rc_socket.o .lake/build/ir/rc_tty.o \
   .lake/build/ir/rc_crypto.o .lake/build/ir/rc_crypto_asym.o \
-  .lake/build/ir/rc_tls.o \
+  .lake/build/ir/rc_tls.o .lake/build/ir/rc_b64.o \
   $ossl_lib -lssl -lcrypto $extra_libs
 
 mkdir -p ../dist

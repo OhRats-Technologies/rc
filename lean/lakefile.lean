@@ -44,3 +44,8 @@ lean_exe «rc» where
 the default target; build on demand with `lake build rc-bench`. -/
 lean_exe «rc-bench» where
   root := `Bench.WsRelayBench
+
+/-- Compiled regression bench (native base64 codec gate). Not part of
+the default target; build on demand with `lake build rc-b64-bench`. -/
+lean_exe «rc-b64-bench» where
+  root := `Bench.Base64Bench

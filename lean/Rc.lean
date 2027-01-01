@@ -14,7 +14,6 @@ import Rc.Process
 import Rc.Journal
 import Rc.Control
 import Rc.Lifecycle
-import Rc.Diagnostics
 import Rc.WebAuthn
 import Rc.AuthCeremony
 import Rc.AuthControl

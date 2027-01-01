@@ -46,9 +46,6 @@ cryptographic specification axioms. Zero placeholder axioms.
 #print axioms Rc.Lifecycle.unknown_preserves_state
 #print axioms Rc.Lifecycle.enroll_never_overwrites_locked
 #print axioms Rc.Lifecycle.lockSync_persist_fail_unchanged
-#print axioms Rc.Diagnostics.serialize_bounded
-#print axioms Rc.Diagnostics.no_arbitrary_keys
-#print axioms Rc.Diagnostics.ring_bounded
 #print axioms Rc.Qr.narrowPair_never_widens
 #print axioms Rc.Qr.httpPart_formatUri_no_secret
 #print axioms Rc.Tui.stepTui_selected_lt

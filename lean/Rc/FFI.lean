@@ -160,6 +160,28 @@ axiom aead_corr {k n aad pt ct : ByteArray}
     (h : aesGcmSeal k n aad pt = some ct) :
     aesGcmOpen k n aad ct = some pt
 
+/-- RFC 4648 base64 encode, standard alphabet, `=`-padded (native; hot
+byte loop kept in C — the former pure-Lean codec boxed every byte and
+recursed ~N/3 deep, wedging multi-MiB image_view replies). Fallback `""`
+is a linker-only placeholder (native impl in the exe). -/
+@[extern "rc_ffi_base64_encode_std"]
+def base64EncodeStd (b : ByteArray) : String :=
+  ""
+
+/-- RFC 4648 base64 encode, url-safe alphabet, unpadded (native).
+Fallback `""` is a linker-only placeholder. -/
+@[extern "rc_ffi_base64_encode_url"]
+def base64EncodeUrl (b : ByteArray) : String :=
+  ""
+
+/-- Lenient base64 decode (native): accepts both alphabets, ignores `=`,
+CR, LF, and space anywhere; `none` on any other invalid char or a
+dangling single sextet; 2/3-sextet tails decode to 1/2 bytes. Fallback
+`none` is a linker-only placeholder. -/
+@[extern "rc_ffi_base64_decode"]
+def base64Decode (s : String) : Option ByteArray :=
+  none
+
 /-- Wall clock in milliseconds since the Unix epoch (environmental input;
 may jump backward — consumers must tolerate that). `CLOCK_REALTIME`
 on POSIX. Fallback `pure 0` (linker-only placeholder). -/

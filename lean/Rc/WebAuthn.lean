@@ -14,68 +14,13 @@ Total, bounded decoders for real browser WebAuthn registration and assertion:
 -/
 namespace Rc.WebAuthn
 
-/-! ### Base64 & Base64url -/
+/-! ### Base64 & Base64url (native RFC 4648 codec; see `Rc.FFI`) -/
 
-def b64StdChar (n : Nat) : Char :=
-  if n < 26 then Char.ofNat (65 + n)
-  else if n < 52 then Char.ofNat (97 + (n - 26))
-  else if n < 62 then Char.ofNat (48 + (n - 52))
-  else if n = 62 then '+' else '/'
+def encodeBase64Std (bs : ByteArray) : String := FFI.base64EncodeStd bs
 
-def b64UrlChar (n : Nat) : Char :=
-  if n = 62 then '-' else if n = 63 then '_' else b64StdChar n
+def encodeBase64Url (bs : ByteArray) : String := FFI.base64EncodeUrl bs
 
-def b64EncAux (alph : Nat → Char) (pad : Bool) : List UInt8 → List Char
-  | [] => []
-  | [a] =>
-      let c1 := alph (a.toNat / 4)
-      let c2 := alph ((a.toNat % 4) * 16)
-      if pad then [c1, c2, '=', '='] else [c1, c2]
-  | [a, b] =>
-      let c1 := alph (a.toNat / 4)
-      let c2 := alph ((a.toNat % 4) * 16 + b.toNat / 16)
-      let c3 := alph ((b.toNat % 16) * 4)
-      if pad then [c1, c2, c3, '='] else [c1, c2, c3]
-  | a :: b :: c :: rest =>
-      alph (a.toNat / 4) ::
-      alph ((a.toNat % 4) * 16 + b.toNat / 16) ::
-      alph ((b.toNat % 16) * 4 + c.toNat / 64) ::
-      alph (c.toNat % 64) ::
-      b64EncAux alph pad rest
-
-def encodeBase64Std (bs : ByteArray) : String :=
-  String.ofList (b64EncAux b64StdChar true bs.data.toList)
-
-def encodeBase64Url (bs : ByteArray) : String :=
-  String.ofList (b64EncAux b64UrlChar false bs.data.toList)
-
-def b64Val (c : Char) : Option Nat :=
-  if 'A' ≤ c ∧ c ≤ 'Z' then some (c.toNat - 'A'.toNat)
-  else if 'a' ≤ c ∧ c ≤ 'z' then some (26 + c.toNat - 'a'.toNat)
-  else if '0' ≤ c ∧ c ≤ '9' then some (52 + c.toNat - '0'.toNat)
-  else if c = '+' ∨ c = '-' then some 62
-  else if c = '/' ∨ c = '_' then some 63
-  else none
-
-def b64DecAux : List Char → Option (List UInt8)
-  | [] => some []
-  | [a, b] => do
-      let v1 ← b64Val a; let v2 ← b64Val b
-      some [((v1 * 4 + v2 / 16) % 256).toUInt8]
-  | [a, b, c] => do
-      let v1 ← b64Val a; let v2 ← b64Val b; let v3 ← b64Val c
-      some [((v1 * 4 + v2 / 16) % 256).toUInt8, (((v2 % 16) * 16 + v3 / 4) % 256).toUInt8]
-  | a :: b :: c :: d :: rest => do
-      let v1 ← b64Val a; let v2 ← b64Val b; let v3 ← b64Val c; let v4 ← b64Val d
-      let tl ← b64DecAux rest
-      some (((v1 * 4 + v2 / 16) % 256).toUInt8 ::
-            (((v2 % 16) * 16 + v3 / 4) % 256).toUInt8 ::
-            (((v3 % 4) * 64 + v4) % 256).toUInt8 :: tl)
-  | _ => none
-
-def decodeBase64 (s : String) : Option ByteArray :=
-  let clean := s.toList.filter fun c => c ≠ '=' && c ≠ '\n' && c ≠ '\r' && c ≠ ' '
-  (b64DecAux clean).map List.toByteArray
+def decodeBase64 (s : String) : Option ByteArray := FFI.base64Decode s
 
 /-! ### Minimal CBOR decoder for COSE P-256 public keys & attestationObject -/
 

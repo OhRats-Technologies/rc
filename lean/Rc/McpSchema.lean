@@ -19,6 +19,9 @@ private def boolType : Json.Value := .obj [("type", .str "boolean")]
 private def strEnum (vals : List String) : Json.Value :=
   .obj [("type", .str "string"), ("enum", .arr (vals.map Json.Value.str))]
 
+private def strDesc (d : String) : Json.Value :=
+  .obj [("type", .str "string"), ("description", .str d)]
+
 private def arrOf (item : Json.Value) : Json.Value :=
   .obj [("type", .str "array"), ("items", item)]
 
@@ -102,7 +105,9 @@ private def processCancelOutput : Json.Value :=
     ["processId", "signal", "accepted"]
 
 private def imageViewInput : Json.Value :=
-  objSchema [("deviceId", strType), ("path", strType)] ["deviceId", "path"]
+  objSchema [ ("deviceId", strType)
+            , ("path", strDesc "Path relative to the machine user's home directory. Absolute paths, backslashes, empty or `.`/`..` segments, and symlinks are rejected.") ]
+    ["deviceId", "path"]
 
 private def imageViewOutput : Json.Value :=
   objSchema
@@ -140,7 +145,7 @@ def processCancelTool : Json.Value :=
 
 def imageViewTool : Json.Value :=
   mkTool "image_view" "View image"
-    "Read an image file from a granted machine for visual inspection."
+    "Read an image file from a granted machine for visual inspection. The path is relative to the machine user's home directory (not absolute). PNG, JPEG, WebP, and GIF up to 8 MiB."
     imageViewInput imageViewOutput (ann true false true false)
 
 def observeTools : List Json.Value := [machinesListTool, processStatusTool]

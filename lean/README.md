@@ -30,7 +30,11 @@ gate that proves its replacement (see repo `ROADMAP.md`, Lean section).
   (`propext`, `Quot.sound`, `Classical.choice`) plus `Rc.FFI` axioms
   already in the allowlist.
 
-## Module map (design: scout synthesis, 2026-12-28)
+## Module map (original scout-synthesis design names, 2026-12-28 — historical)
+
+Several modules below were renamed or merged during implementation; the
+authoritative module list is the set of files under `lean/Rc/` (umbrella:
+`lean/Rc.lean`). This table is kept as design history, not a build manifest.
 
 | Module | Replaces | Key theorems |
 |---|---|---|

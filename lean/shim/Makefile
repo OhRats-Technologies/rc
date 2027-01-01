@@ -9,6 +9,7 @@
 #   rc_socket.c      listen/accept/read/write/close
 #   rc_crypto.c      Rc.FFI hashes/HKDF/AES-GCM/clock/RNG (OpenSSL EVP)
 #   rc_crypto_asym.c Rc.FFI Ed25519/ECDSA/X25519 (OpenSSL EVP)
+#   rc_b64.c         Rc.FFI base64 encode/decode (RFC 4648)
 #   rc_internal.h    shared Lean-ABI helpers + rc_forget_fd decl
 #
 # Toolchain discovery, in order:
@@ -25,22 +26,20 @@ LEAN_PREFIX := $(firstword $(wildcard $(HOME)/.elan/toolchains/*/))
 endif
 LEAN_INC := $(LEAN_PREFIX)/include
 
-SRCS := rc_durability.c rc_spawn.c rc_pty.c rc_socket.c rc_tty.c rc_crypto.c rc_crypto_asym.c rc_tls.c
-OBJS := rc_durability.o rc_spawn.o rc_pty.o rc_socket.o rc_tty.o rc_crypto.o rc_crypto_asym.o rc_tls.o
+SRCS := rc_durability.c rc_spawn.c rc_pty.c rc_socket.c rc_tty.c rc_crypto.c rc_crypto_asym.c rc_tls.c rc_b64.c
+OBJS := rc_durability.o rc_spawn.o rc_pty.o rc_socket.o rc_tty.o rc_crypto.o rc_crypto_asym.o rc_tls.o rc_b64.o
 # Crypto objects need OpenSSL libcrypto at final link (EVP). On macOS
 # that is Homebrew (-I/-L /opt/homebrew/...); see scripts/build-exe.sh.
 LDLIBS := -lssl -lcrypto
 
-# Windows link: use these objects INSTEAD of the POSIX sources above --
-# their `_WIN32` branches are stubs, and linking both sets defines the
-# same rc_* symbols (duplicate-symbol errors). Build under a Windows
-# toolchain with `make winobjs`, then link WIN_OBJS in place of OBJS.
-WIN_SRCS := rc_win32.c rc_win32_build.c rc_win32_dur.c rc_win32_net.c rc_win32_pty.c
-WIN_OBJS := rc_win32.o rc_win32_build.o rc_win32_dur.o rc_win32_net.o rc_win32_pty.o
+# Windows: UNSUPPORTED by the Lean runtime. The rc_win32*.c sources are an
+# incomplete port sketch -- they lack ~16 required rc_* symbols (Rc.FFI
+# crypto/hash/RNG, rc_http_exchange, rc_tls_*, rc_tty_raw/size), so no
+# Windows link is possible. No CI or release workflow builds Windows
+# (Linux/macOS only; NodeClient.detectPlatform also shells out to uname).
+# The sources are kept for a future port and are not built.
 
 all: $(OBJS)
-
-winobjs: $(WIN_OBJS)
 
 %.o: %.c rc_shim.h rc_internal.h
 	$(CC) $(CFLAGS) -I$(LEAN_INC) -c $< -o $@
@@ -66,6 +65,6 @@ exe: $(OBJS)
 	@echo "    .lake/build/ir/rc_durability.o .lake/build/ir/rc_spawn.o .lake/build/ir/rc_pty.o .lake/build/ir/rc_socket.o .lake/build/ir/rc_crypto.o .lake/build/ir/rc_crypto_asym.o $(LDLIBS)"
 
 clean:
-	rm -f $(OBJS) $(WIN_OBJS)
+	rm -f $(OBJS)
 
-.PHONY: all exe clean winobjs
+.PHONY: all exe clean

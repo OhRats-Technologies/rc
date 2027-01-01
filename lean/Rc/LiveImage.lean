@@ -10,7 +10,8 @@ def sniffMime (bs : ByteArray) : String :=
   if bs.size ≥ 4 && byteAt bs 0 == 0x89 && byteAt bs 1 == 0x50 && byteAt bs 2 == 0x4e && byteAt bs 3 == 0x47 then "image/png"
   else if bs.size ≥ 3 && byteAt bs 0 == 0xff && byteAt bs 1 == 0xd8 && byteAt bs 2 == 0xff then "image/jpeg"
   else if bs.size ≥ 4 && byteAt bs 0 == 0x47 && byteAt bs 1 == 0x49 && byteAt bs 2 == 0x46 && byteAt bs 3 == 0x38 then "image/gif"
-  else if bs.size ≥ 12 && byteAt bs 0 == 0x52 && byteAt bs 1 == 0x49 && byteAt bs 8 == 0x57 && byteAt bs 9 == 0x45 then "image/webp"
+  else if bs.size ≥ 12 && byteAt bs 0 == 0x52 && byteAt bs 1 == 0x49 && byteAt bs 2 == 0x46 && byteAt bs 3 == 0x46 &&
+    byteAt bs 8 == 0x57 && byteAt bs 9 == 0x45 && byteAt bs 10 == 0x42 && byteAt bs 11 == 0x50 then "image/webp"
   else "application/octet-stream"
 
 partial def anySymlinkSeg (cur : String) : List String → IO Bool
