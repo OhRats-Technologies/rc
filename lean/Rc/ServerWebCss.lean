@@ -58,7 +58,7 @@ def stylesheet : String :=
   "font-size:12px;cursor:pointer;text-align:left}.text-action:hover{color:var(--or-text)}" ++
   ".err{margin:0;font-family:var(--or-font-mono);font-size:12px;color:var(--or-negative);min-height:16px}" ++
   -- App Shell & Collapsible Sidebar
-  ".site-shell{height:100vh;display:grid;grid-template-columns:248px minmax(0,1fr);overflow:hidden}" ++
+  ".site-shell{height:100vh;height:100dvh;display:grid;grid-template-columns:248px minmax(0,1fr);overflow:hidden}" ++
   "html[data-sidebar='closed'] .site-shell{grid-template-columns:56px minmax(0,1fr)}" ++
   ".site-sidebar{background:var(--or-surface-sunken);border-right:1px solid var(--or-border-subtle);" ++
   "display:flex;flex-direction:column;min-width:0;overflow:hidden}" ++
@@ -112,12 +112,12 @@ def stylesheet : String :=
   "html[data-sidebar='closed'] .acct-btn{display:none}" ++
   ".acct-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" ++
   -- Main Control Plane Canvas (Flat, OhRats-grade)
-  ".main-stage{min-width:0;height:100vh;overflow-y:auto;padding:32px 44px}" ++
+  ".main-stage{min-width:0;height:100vh;height:100dvh;overflow-y:auto;padding:32px 44px}" ++
   ".page{max-width:1080px;margin:0 auto;display:flex;flex-direction:column;gap:28px}" ++
   ".page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}" ++
   ".eyebrow{font-family:var(--or-font-mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--or-text-subtle);margin:0 0 6px}" ++
   ".page-title{margin:0;font-size:32px;font-weight:600;letter-spacing:-.03em;line-height:1.1}" ++
-  ".head-actions{display:flex;gap:10px;align-items:center}" ++
+  ".head-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}" ++
   -- Flat 4-up Metrics Strip
   ".metrics{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--or-border-subtle)}" ++
   ".metric{padding:16px 18px;border-right:1px solid var(--or-border-subtle);display:flex;flex-direction:column;gap:8px}" ++
@@ -131,7 +131,7 @@ def stylesheet : String :=
   "text-transform:uppercase;color:var(--or-text-subtle);border-bottom:1px solid var(--or-border-subtle);font-weight:500}" ++
   ".tbl td{padding:14px 16px;border-bottom:1px solid var(--or-border-subtle);vertical-align:middle;font-size:13.5px}" ++
   ".tbl tr:last-child td{border-bottom:0}" ++
-  ".tbl tbody tr[onclick]{cursor:pointer}.tbl tbody tr:hover{background:var(--or-surface-hover)}" ++
+  ".tbl-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}.tbl tbody tr[data-dev-link]{cursor:pointer}.tbl tbody tr:hover{background:var(--or-surface-hover)}" ++
   ".plat-badge{display:inline-block;padding:4px 8px;border:1px solid var(--or-border-subtle);" ++
   "font-family:var(--or-font-mono);font-size:11.5px;color:var(--or-text-muted)}" ++
   ".stat-pill{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border:1px solid var(--or-border-subtle);" ++
@@ -150,6 +150,9 @@ def stylesheet : String :=
   ".dlg-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}" ++
   ".dlg-title{margin:0;font-size:18px;font-weight:500}.dlg-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}" ++
   "@media(hover:none){.row-more{opacity:1}}" ++
-  "@media(max-width:760px){.site-shell{grid-template-columns:1fr}.site-sidebar{display:none}.main-stage{padding:20px}.metrics{grid-template-columns:1fr 1fr}}"
+  ".mob-bar{display:none;align-items:center;justify-content:space-between;min-height:52px;padding:0 16px;background:var(--or-surface-sunken);border-bottom:1px solid var(--or-border-subtle);flex:none}" ++
+  ".mob-backdrop{position:fixed;inset:0;background:rgba(10,10,10,.65);z-index:39}" ++
+  ".add-mem-form{display:flex;gap:10px;align-items:flex-end;max-width:560px;flex-wrap:wrap}" ++
+  "@media(max-width:760px){.site-shell{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.mob-bar{display:flex}.site-sidebar{display:none;position:fixed;inset:0 auto 0 0;width:min(82vw,280px);z-index:40}html[data-mob-nav='open'] .site-sidebar{display:flex}.main-stage{height:auto;padding:20px 16px}.metrics{grid-template-columns:1fr 1fr}.metric:nth-child(2){border-right:0}.metric:nth-child(1),.metric:nth-child(2){border-bottom:1px solid var(--or-border-subtle)}" ++ ".term-out{height:55dvh}}"
 
 end Rc.ServerWebCss

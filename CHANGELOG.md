@@ -2,6 +2,22 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.25.3] - 2027-01-01
+
+### Security
+- Browser passkey setup and public signup (`doReg` in `/app.js`) now send `clientDataJSON`, fixing `400 missing_webauthn_fields` against strict WebAuthn attestation verification.
+- `POST /api/v1/devices/:id/processes` now claims API-key PoP nonces via `NonceStore.claimIO`, closing the replay window on that route.
+- `rc_tls.c` guards slot access with mutex-protected reference counting and `shutdown()` on close, eliminating the concurrent close race/UAF window.
+
+### Stability & Performance
+- Added bidirectional WebSocket ping/pong liveness timeouts in `Rc.NodeAgent` (20s idle / 15s pong deadline) and `Rc.LiveBridge` (20s idle / 20s pong deadline), plus `SO_KEEPALIVE`, `TCP_NODELAY`, and listen backlog `128` in `rc_socket.c`/`rc_tls.c`, so Nodes recover automatically from macOS sleep/wake and silent NAT/proxy drops.
+- Serialized concurrent writes to each Node WebSocket with a per-connection `Std.Mutex`, made `handleNodeConnect` check-and-insert atomic, fixed `broadcastSseTo` to preserve mid-broadcast SSE connects, and made `callNodeRequest` fail fast on Node disconnect.
+- `Rc.LiveMcp.runProcessOwned` now persists one atomic replay watermark file per `grantId` (`replay-<sha256>`) instead of an unbounded `replay-proc-*` file per process.
+
+### Web UI
+- Added mobile topbar and slide-over sidebar drawer (`<= 760px`), `100dvh` viewport sizing, horizontal scroll wrappers (`.tbl-wrap`), wrapping action bars/forms, and fixed `[data-dev-link]` row pointer cursors.
+- Browser terminal now syncs PTY dimensions via `ResizeObserver`/window `resize` and supports clipboard paste.
+
 ## [0.25.2] - 2026-12-30
 
 ### Added

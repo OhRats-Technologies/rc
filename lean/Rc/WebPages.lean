@@ -81,7 +81,12 @@ def renderSidebar (u : Auth.User) (ws : List Domain.Workspace)
 def renderShell (u : Auth.User) (ws : List Domain.Workspace)
     (ds : List (Domain.Device × TerminalGate.DevicePresence)) (origin activeNav activeDev body : String) : String :=
   let wsOpts := ws.foldl (fun a w => a ++ "<option value=\"" ++ htmlEsc w.id ++ "\">" ++ htmlEsc w.name ++ "</option>") ""
-  "<main class=\"site-shell\">" ++ renderSidebar u ws ds activeNav activeDev ++
+  "<main class=\"site-shell\"><header class=\"mob-bar\">" ++
+  "<button class=\"icon-btn\" id=\"mobMenuBtn\" type=\"button\" aria-label=\"Open navigation\">" ++ ServerWebHtml.icoSidebar ++ "</button>" ++
+  "<a class=\"brand\" href=\"/devices\" style=\"text-decoration:none;color:inherit\">" ++ ServerWebHtml.rcMarkSvg 22 ++ "<span>RC</span></a>" ++
+  "<span style=\"width:30px\"></span></header>" ++
+  "<div class=\"mob-backdrop\" id=\"mobBackdrop\" hidden></div>" ++
+  renderSidebar u ws ds activeNav activeDev ++
   "<section class=\"main-stage\"><div class=\"page\" id=\"pageRoot\">" ++ body ++ "</div></section></main>" ++
   ServerWebHtml.dialogs wsOpts (htmlEsc origin)
 
@@ -142,7 +147,7 @@ def renderBody (origin : String) : PageState → String
         "<div class=\"metric\"><span class=\"metric-k\">Online</span><span class=\"metric-v pos\">" ++ toString onCnt ++ "</span></div>" ++
         "<div class=\"metric\"><span class=\"metric-k\">Offline</span><span class=\"metric-v\">" ++ toString offCnt ++ "</span></div>" ++
         "<div class=\"metric\"><span class=\"metric-k\">Workspaces</span><span class=\"metric-v\">" ++ toString ws.length ++ "</span></div></div>" ++
-        "<table class=\"tbl\"><thead><tr><th>Node</th><th>Platform</th><th>Status</th></tr></thead><tbody>" ++ rows ++ "</tbody></table>"
+        "<div class=\"tbl-wrap\"><table class=\"tbl\"><thead><tr><th>Node</th><th>Platform</th><th>Status</th></tr></thead><tbody>" ++ rows ++ "</tbody></table></div>"
       renderShell u ws ds origin "devices" "" body
   | .device u ws ds d p devOrigin =>
       let on := isOnline p
@@ -172,11 +177,11 @@ def renderBody (origin : String) : PageState → String
         "<td><span class=\"plat-badge\">" ++ htmlEsc role ++ "</span></td>" ++
         "<td style=\"text-align:right\"><button class=\"text-action\" data-rmm=\"" ++ htmlEsc uid ++ "\" data-ws=\"" ++ htmlEsc w.id ++ "\">Remove</button></td></tr>") ""
       let body := "<div class=\"page-head\"><div><p class=\"eyebrow\">Workspace / Access</p><h1 class=\"page-title\">" ++ htmlEsc w.name ++ "</h1></div></div>" ++
-        "<form id=\"addMemForm\" data-ws=\"" ++ htmlEsc w.id ++ "\" style=\"display:flex;gap:10px;align-items:flex-end;max-width:560px\">" ++
+        "<form id=\"addMemForm\" data-ws=\"" ++ htmlEsc w.id ++ "\" class=\"add-mem-form\">" ++
         "<div class=\"field\" style=\"flex:1\"><label>User ID</label><input id=\"memUid\" placeholder=\"u-...\" required></div>" ++
         "<div class=\"field\" style=\"width:130px\"><label>Role</label><select id=\"memRole\"><option value=\"operator\">operator</option><option value=\"viewer\">viewer</option><option value=\"owner\">owner</option></select></div>" ++
         "<button class=\"or-button\" type=\"submit\">Add</button></form><p class=\"err\" id=\"memErr\"></p>" ++
-        "<table class=\"tbl\"><thead><tr><th>Member</th><th>Role</th><th></th></tr></thead><tbody>" ++ rows ++ "</tbody></table>"
+        "<div class=\"tbl-wrap\"><table class=\"tbl\"><thead><tr><th>Member</th><th>Role</th><th></th></tr></thead><tbody>" ++ rows ++ "</tbody></table></div>"
       renderShell u ws ds origin "devices" "" body
   | .api u ws ds keys =>
       let rows := if keys.isEmpty then "<tr><td colspan=\"2\" class=\"meta\">No API keys registered.</td></tr>"
@@ -184,19 +189,19 @@ def renderBody (origin : String) : PageState → String
       let body := "<div class=\"page-head\"><div><h1 class=\"page-title\">API</h1></div><div class=\"head-actions\"><button class=\"or-button\" id=\"newKeyBtn\">+ New key</button></div></div>" ++
         "<p class=\"meta\">Ed25519 proof-of-possession keys. Private keys are generated in your browser and never stored on RC.</p>" ++
         "<div id=\"newKeyBox\" hidden class=\"section\"><h2>One-time private key (copy now)</h2><pre class=\"code-box\" id=\"newKeyTxt\"></pre></div>" ++
-        "<table class=\"tbl\"><thead><tr><th>Key ID</th><th></th></tr></thead><tbody>" ++ rows ++ "</tbody></table>"
+        "<div class=\"tbl-wrap\"><table class=\"tbl\"><thead><tr><th>Key ID</th><th></th></tr></thead><tbody>" ++ rows ++ "</tbody></table></div>"
       renderShell u ws ds origin "api" "" body
   | .mcp u ws ds mcpOrigin =>
       let body := "<div class=\"page-head\"><div><h1 class=\"page-title\">MCP</h1></div></div>" ++
         "<p class=\"meta\">Remote Model Context Protocol endpoint with OAuth 2.1 PKCE and passkey-backed execution grants.</p>" ++
         "<div class=\"section\"><h2>Endpoint</h2><pre class=\"code-box\">" ++ htmlEsc (mcpOrigin ++ "/mcp") ++ "</pre></div>" ++
-        "<div class=\"section\"><h2>Tools</h2><table class=\"tbl\"><tbody>" ++
+        "<div class=\"section\"><h2>Tools</h2><div class=\"tbl-wrap\"><table class=\"tbl\"><tbody>" ++
         "<tr><td class=\"mono\">machines_list</td><td class=\"meta\">List enrolled computers (observe)</td></tr>" ++
         "<tr><td class=\"mono\">process_run</td><td class=\"meta\">Start process with wait_ms &amp; idempotency_key (terminal; Owner passkey grant required)</td></tr>" ++
         "<tr><td class=\"mono\">process_status</td><td class=\"meta\">Read bounded cursor output journal</td></tr>" ++
         "<tr><td class=\"mono\">process_input</td><td class=\"meta\">Write exact bytes or EOF</td></tr>" ++
         "<tr><td class=\"mono\">process_cancel</td><td class=\"meta\">Send INT, TERM, or KILL</td></tr>" ++
-        "<tr><td class=\"mono\">image_view</td><td class=\"meta\">View an image asset (terminal)</td></tr></tbody></table></div>"
+        "<tr><td class=\"mono\">image_view</td><td class=\"meta\">View an image asset (terminal)</td></tr></tbody></table></div></div>"
       renderShell u ws ds mcpOrigin "mcp" "" body
   | .account u ws ds =>
       let body := "<div class=\"page-head\"><div><p class=\"eyebrow\">Account</p>" ++

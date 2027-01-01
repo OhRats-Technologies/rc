@@ -5,6 +5,7 @@
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -18,12 +19,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
 static void ignore_sigpipe(void) {
     static int done = 0;
     if (!done) { signal(SIGPIPE, SIG_IGN); done = 1; }
 }
-
 static int tcp_dial(const char *host, uint16_t port) {
     ignore_sigpipe();
     struct addrinfo hints, *res = NULL, *rp;
@@ -38,8 +37,10 @@ static int tcp_dial(const char *host, uint16_t port) {
         fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
         if (fd < 0) continue;
         fcntl(fd, F_SETFD, FD_CLOEXEC);
-#ifdef SO_NOSIGPIPE
         int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
         struct timeval tv = { 15, 0 };
@@ -51,12 +52,10 @@ static int tcp_dial(const char *host, uint16_t port) {
     freeaddrinfo(res);
     return fd;
 }
-
 static int is_ip_literal(const char *host) {
     struct in_addr a4; struct in6_addr a6;
     return inet_pton(AF_INET, host, &a4) == 1 || inet_pton(AF_INET6, host, &a6) == 1;
 }
-
 static int tls_attach(int fd, const char *host, SSL_CTX **out_ctx, SSL **out_ssl) {
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     if (!ctx) return 0;
@@ -82,7 +81,6 @@ static int tls_attach(int fd, const char *host, SSL_CTX **out_ctx, SSL **out_ssl
     *out_ctx = ctx; *out_ssl = ssl;
     return 1;
 }
-
 static int write_all_stream(int fd, SSL *ssl, const uint8_t *buf, size_t len) {
     size_t sent = 0;
     while (sent < len) {
@@ -103,9 +101,7 @@ static int write_all_stream(int fd, SSL *ssl, const uint8_t *buf, size_t len) {
     }
     return 1;
 }
-
 static lean_obj_res mk_none_io(void) { return lean_io_result_mk_ok(lean_box(0)); }
-
 static lean_obj_res mk_some_bytes_io(const uint8_t *buf, size_t len) {
     lean_object *ba = lean_alloc_sarray(1, len, len);
     if (len > 0) memcpy(lean_sarray_cptr(ba), buf, len);
@@ -113,7 +109,6 @@ static lean_obj_res mk_some_bytes_io(const uint8_t *buf, size_t len) {
     lean_ctor_set(some, 0, ba);
     return lean_io_result_mk_ok(some);
 }
-
 lean_obj_res rc_http_exchange(b_lean_obj_arg host_s, uint32_t port, uint8_t use_tls,
                               b_lean_obj_arg req_ba, lean_obj_arg w) {
     (void)w;
@@ -165,12 +160,31 @@ lean_obj_res rc_http_exchange(b_lean_obj_arg host_s, uint32_t port, uint8_t use_
     free(out);
     return r;
 }
-
 #define RC_TLS_SLOTS 32
-typedef struct { int used; int fd; SSL_CTX *ctx; SSL *ssl; } rc_tls_slot;
+typedef struct { int used; int closing; int refcnt; int fd; SSL_CTX *ctx; SSL *ssl; } rc_tls_slot;
 static rc_tls_slot g_tls_slots[RC_TLS_SLOTS];
 static pthread_mutex_t g_tls_mu = PTHREAD_MUTEX_INITIALIZER;
-
+static void rc_tls_free_inner(rc_tls_slot s) {
+    if (s.ssl) { SSL_shutdown(s.ssl); SSL_free(s.ssl); }
+    if (s.ctx) SSL_CTX_free(s.ctx);
+    close(s.fd);
+}
+static rc_tls_slot *rc_tls_acquire(uint32_t h) {
+    pthread_mutex_lock(&g_tls_mu);
+    rc_tls_slot *s = (h < RC_TLS_SLOTS && g_tls_slots[h].used && !g_tls_slots[h].closing) ? &g_tls_slots[h] : NULL;
+    if (s) s->refcnt++;
+    pthread_mutex_unlock(&g_tls_mu);
+    return s;
+}
+static void rc_tls_release(uint32_t h) {
+    rc_tls_slot dead = {0}; int do_free = 0;
+    pthread_mutex_lock(&g_tls_mu);
+    if (h < RC_TLS_SLOTS && g_tls_slots[h].used && --g_tls_slots[h].refcnt <= 0 && g_tls_slots[h].closing) {
+        dead = g_tls_slots[h]; memset(&g_tls_slots[h], 0, sizeof(g_tls_slots[h])); do_free = 1;
+    }
+    pthread_mutex_unlock(&g_tls_mu);
+    if (do_free) rc_tls_free_inner(dead);
+}
 lean_obj_res rc_tls_connect(b_lean_obj_arg host_s, uint32_t port, uint8_t use_tls, lean_obj_arg w) {
     (void)w;
     const char *host = lean_string_cstr(host_s);
@@ -184,8 +198,7 @@ lean_obj_res rc_tls_connect(b_lean_obj_arg host_s, uint32_t port, uint8_t use_tl
     int slot = -1;
     for (int i = 0; i < RC_TLS_SLOTS; i++) if (!g_tls_slots[i].used) { slot = i; break; }
     if (slot >= 0) {
-        g_tls_slots[slot].used = 1; g_tls_slots[slot].fd = fd;
-        g_tls_slots[slot].ctx = ctx; g_tls_slots[slot].ssl = ssl;
+        g_tls_slots[slot] = (rc_tls_slot){ 1, 0, 0, fd, ctx, ssl };
     }
     pthread_mutex_unlock(&g_tls_mu);
     if (slot < 0) {
@@ -196,22 +209,21 @@ lean_obj_res rc_tls_connect(b_lean_obj_arg host_s, uint32_t port, uint8_t use_tl
     lean_ctor_set(some, 0, lean_box_uint32((uint32_t)slot));
     return lean_io_result_mk_ok(some);
 }
-
 lean_obj_res rc_tls_write(uint32_t h, b_lean_obj_arg data_ba, lean_obj_arg w) {
     (void)w;
-    if (h >= RC_TLS_SLOTS || !g_tls_slots[h].used) return lean_io_result_mk_ok(lean_box(0));
-    rc_tls_slot *s = &g_tls_slots[h];
+    rc_tls_slot *s = rc_tls_acquire(h);
+    if (!s) return lean_io_result_mk_ok(lean_box(0));
     int ok = write_all_stream(s->fd, s->ssl, lean_sarray_cptr(data_ba), lean_sarray_size(data_ba));
+    rc_tls_release(h);
     return lean_io_result_mk_ok(lean_box(ok ? 1 : 0));
 }
-
 lean_obj_res rc_tls_read(uint32_t h, uint32_t max_bytes, lean_obj_arg w) {
     (void)w;
-    if (h >= RC_TLS_SLOTS || !g_tls_slots[h].used) return mk_none_io();
-    rc_tls_slot *s = &g_tls_slots[h];
+    rc_tls_slot *s = rc_tls_acquire(h);
+    if (!s) return mk_none_io();
     size_t cap = max_bytes == 0 ? 1 : (max_bytes > 65536 ? 65536 : max_bytes);
     uint8_t *buf = malloc(cap);
-    if (!buf) return mk_none_io();
+    if (!buf) { rc_tls_release(h); return mk_none_io(); }
     ssize_t n;
     for (;;) {
         if (s->ssl) {
@@ -220,26 +232,26 @@ lean_obj_res rc_tls_read(uint32_t h, uint32_t max_bytes, lean_obj_arg w) {
                 int err = SSL_get_error(s->ssl, (int)n);
                 if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) continue;
                 if (err == SSL_ERROR_ZERO_RETURN) { n = 0; break; }
-                free(buf); return mk_none_io();
+                free(buf); rc_tls_release(h); return mk_none_io();
             }
             break;
         } else {
             n = read(s->fd, buf, cap);
             if (n < 0 && errno == EINTR) continue;
-            if (n < 0) { free(buf); return mk_none_io(); }
+            if (n < 0) { free(buf); rc_tls_release(h); return mk_none_io(); }
             break;
         }
     }
     lean_obj_res r = mk_some_bytes_io(buf, (size_t)n);
-    free(buf);
+    free(buf); rc_tls_release(h);
     return r;
 }
-
 lean_obj_res rc_tls_poll(uint32_t h, uint32_t timeout_ms, lean_obj_arg w) {
     (void)w;
-    if (h >= RC_TLS_SLOTS || !g_tls_slots[h].used) return mk_none_io();
-    rc_tls_slot *s = &g_tls_slots[h];
+    rc_tls_slot *s = rc_tls_acquire(h);
+    if (!s) return mk_none_io();
     if (s->ssl && SSL_pending(s->ssl) > 0) {
+        rc_tls_release(h);
         lean_object *some = lean_alloc_ctor(1, 1, 0);
         lean_ctor_set(some, 0, lean_box(1));
         return lean_io_result_mk_ok(some);
@@ -248,6 +260,7 @@ lean_obj_res rc_tls_poll(uint32_t h, uint32_t timeout_ms, lean_obj_arg w) {
     int t = timeout_ms > 2147483647u ? 2147483647 : (int)timeout_ms;
     int r;
     do { pfd.revents = 0; r = poll(&pfd, 1, t); } while (r < 0 && errno == EINTR);
+    rc_tls_release(h);
     if (r < 0) return mk_none_io();
     if (r == 0 || (pfd.revents & (POLLIN | POLLHUP)) != 0) {
         lean_object *some = lean_alloc_ctor(1, 1, 0);
@@ -256,20 +269,25 @@ lean_obj_res rc_tls_poll(uint32_t h, uint32_t timeout_ms, lean_obj_arg w) {
     }
     return mk_none_io();
 }
-
 lean_obj_res rc_tls_close(uint32_t h, lean_obj_arg w) {
     (void)w;
+    rc_tls_slot dead = {0};
+    int do_free = 0, fd_to_shut = -1;
     pthread_mutex_lock(&g_tls_mu);
-    if (h >= RC_TLS_SLOTS || !g_tls_slots[h].used) {
+    if (h >= RC_TLS_SLOTS || !g_tls_slots[h].used || g_tls_slots[h].closing) {
         pthread_mutex_unlock(&g_tls_mu);
         return lean_io_result_mk_ok(lean_box(0));
     }
-    rc_tls_slot s = g_tls_slots[h];
-    memset(&g_tls_slots[h], 0, sizeof(g_tls_slots[h]));
+    g_tls_slots[h].closing = 1;
+    fd_to_shut = g_tls_slots[h].fd;
+    if (g_tls_slots[h].refcnt <= 0) {
+        dead = g_tls_slots[h];
+        memset(&g_tls_slots[h], 0, sizeof(g_tls_slots[h]));
+        do_free = 1;
+    }
     pthread_mutex_unlock(&g_tls_mu);
-    if (s.ssl) { SSL_shutdown(s.ssl); SSL_free(s.ssl); }
-    if (s.ctx) SSL_CTX_free(s.ctx);
-    close(s.fd);
+    if (do_free) rc_tls_free_inner(dead);
+    else if (fd_to_shut >= 0) shutdown(fd_to_shut, SHUT_RDWR);
     return lean_io_result_mk_ok(lean_box(1));
 }
 #endif

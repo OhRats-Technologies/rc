@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #ifdef MSG_NOSIGNAL
 # define RC_SEND_FLAGS MSG_NOSIGNAL
 #else
@@ -40,7 +41,7 @@ lean_obj_res rc_socket_listen(uint32_t portArg) {
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons((uint16_t)port);
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { close(fd); return rc_none(); }
-    if (listen(fd, 16) != 0) { close(fd); return rc_none(); }
+    if (listen(fd, 128) != 0) { close(fd); return rc_none(); }
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     return rc_some_u32((uint32_t)fd);
 }
@@ -50,8 +51,10 @@ lean_obj_res rc_socket_accept(uint32_t listenArg) {
     int c = accept(fd, NULL, NULL);
     if (c < 0) return rc_none(); /* EINTR is none in v1; caller retries */
     fcntl(c, F_SETFD, FD_CLOEXEC);
-#ifdef SO_NOSIGPIPE
     int one = 1;
+    setsockopt(c, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
     setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
     return rc_some_u32((uint32_t)c);
@@ -144,7 +147,10 @@ lean_obj_res rc_socket_connect(lean_obj_arg hostArg, uint32_t portArg) {
         fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
         if (fd < 0) continue;
         if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) {
+            int one = 1;
             fcntl(fd, F_SETFD, FD_CLOEXEC);
+            setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
             break;
         }
         close(fd);

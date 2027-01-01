@@ -146,7 +146,7 @@ partial def drainFrames (ctx : NodeFrames.NodeCtx)
       | _ => drainFrames ctx h rem
 
 partial def bridgeLoop (ctx : NodeFrames.NodeCtx)
-    (h : UInt32) (buf : ByteArray) : IO Unit := do
+    (h : UInt32) (buf : ByteArray) (lastRxMs : Nat) (pingSentAt : Option Nat) : IO Unit := do
   let ptyRef := ctx.2.2.2.1
   let (alive, buf) ← drainFrames ctx h buf
   if !alive then return
@@ -162,11 +162,25 @@ partial def bridgeLoop (ctx : NodeFrames.NodeCtx)
   let pollMs : UInt32 := if (← ptyRef.get).isSome then 20 else 250
   match ← RealFFI.tlsPoll h pollMs with
   | none => return
-  | some false => bridgeLoop ctx h buf
+  | some false =>
+      let now ← FFI.nowMs
+      match pingSentAt with
+      | some t =>
+          if now - t ≥ 15000 then return
+          else bridgeLoop ctx h buf lastRxMs pingSentAt
+      | none =>
+          if now - lastRxMs ≥ 20000 then
+            if !(← sendMasked h .ping ByteArray.empty) then return
+            else bridgeLoop ctx h buf lastRxMs (some now)
+          else bridgeLoop ctx h buf lastRxMs none
   | some true =>
       match ← RealFFI.tlsRead h 32768 with
       | none => return
-      | some bs => if bs.size == 0 then return else bridgeLoop ctx h (buf ++ bs)
+      | some bs =>
+          if bs.size == 0 then return
+          else
+            let now ← FFI.nowMs
+            bridgeLoop ctx h (buf ++ bs) now none
 
 partial def runLoop (e : Enrollment.Entry) (revokedFlag : IO.Ref Bool)
     (env : LiveMcp.ProcEnv) (lockRef : LockRef) (nonceRef : IO.Ref NonceStore.Registry) : IO Unit := do
@@ -184,7 +198,8 @@ partial def runLoop (e : Enrollment.Entry) (revokedFlag : IO.Ref Bool)
       let ptyGrantRef : NodeFrames.PtyGrantRef ← IO.mkRef none
       let clk : Permit.ClockPolicy := ⟨⟨← clockSkewMs⟩⟩
       let ctx := (e, env, lockRef, ptyRef, ptyGrantRef, clk, nonceRef)
-      try bridgeLoop ctx h leftover finally
+      let initMs ← FFI.nowMs
+      try bridgeLoop ctx h leftover initMs none finally
         if let some p ← ptyRef.get then closePty p
         let _ ← RealFFI.tlsClose h
       IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: disconnected; reconnecting in 3s"

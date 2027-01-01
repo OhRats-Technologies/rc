@@ -223,13 +223,24 @@ def chunkText (c : Json.Value) : String :=
 
 def handleApiProcesses (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (ident : ServerIdentity)
     (now : WallMs) (_skewMs : Nat) (authPol : Auth.AuthPolicy)
-    (_apiNonceRef : IO.Ref NonceStore.Registry) (req : Http.Request)
+    (apiNonceRef : IO.Ref NonceStore.Registry) (req : Http.Request)
     (devId : String) (pool : List String) (fd : UInt32) : IO Unit := do
   let pr := ServerTypes.resolvePrincipal authPol st.auth now req
+  let apiNonceOk : Bool ← match pr with
+    | some (.apiKey k) =>
+        match Http.getHeader req "x-rc-timestamp", Http.getHeader req "x-rc-nonce" with
+        | some tsStr, some nonce =>
+            match ServerRoutes.parseNatSimple tsStr with
+            | some ts => NonceStore.claimIO apiNonceRef ts authPol.apiSkew.ms ("api:" ++ k.id) nonce
+            | none => pure false
+        | _, _ => pure false
+    | _ => pure true
   let stepUpSess : Option Auth.Session := match pr with
     | some (.session _ s) => if Auth.sessionSteppedUp s now then some s else none
     | _ => none
-  if !ServerPolicy.satisfies .execute pr stepUpSess now then
+  if !apiNonceOk then
+    writeRespClose fd (ServerRoutes.errJson 401 "unauthorized")
+  else if !ServerPolicy.satisfies .execute pr stepUpSess now then
     writeRespClose fd (ServerRoutes.errJson
       (if pr.isNone then 401 else 403)
       (if pr.isNone then "unauthorized" else "execute_forbidden"))

@@ -135,7 +135,8 @@ def runProcessOwned (env : ProcEnv) (owner : ProcOwner) (deviceId : String)
         let now ← FFI.nowMs
         let seq := max 1 (max now (Replay.watermarkOf reg.watermarks owner.grantId + 1))
         let execId := "proc-" ++ hexEncode (← FFI.freshBytes 16)
-        let persisted ← Exec.persistAtomic env.stateDir "replay" execId (Replay.encodeDelta owner.grantId seq)
+        let grantKey := hexEncode (FFI.sha256 owner.grantId.toUTF8)
+        let persisted ← Exec.persistAtomic env.stateDir "replay" grantKey (Replay.encodeDelta owner.grantId seq)
         if !persisted then pure (.error "persist_failed")
         else do
           match ← RealFFI.osSpawn argv.toArray cwd #[] with

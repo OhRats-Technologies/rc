@@ -40,7 +40,7 @@ def script : String :=
   "async function doReg(oUrl,vUrl,name,tok,errEl,btn){errEl.textContent='';btn.disabled=true;try{" ++
   "const o=await fetch(oUrl,{method:'POST',headers:tok?{'X-RC-Setup-Token':tok}:{}}).then(r=>r.json());if(!o.challenge)throw new Error(errTxt(o.error));" ++
   "const c=await navigator.credentials.create({publicKey:{challenge:hex2u8(o.challenge),rp:{name:'RC',id:location.hostname},user:{id:hex2u8(o.ceremonyId),name,displayName:name},pubKeyCredParams:[{type:'public-key',alg:-7}]}});" ++
-  "const r=await fetch(vUrl,{method:'POST',body:JSON.stringify({ceremonyId:o.ceremonyId,displayName:name,credentialId:b64u(c.rawId),attestationObject:b64u(c.response.attestationObject),turnstileToken:(window.turnstile?window.turnstile.getResponse():'')})});" ++
+  "const r=await fetch(vUrl,{method:'POST',body:JSON.stringify({ceremonyId:o.ceremonyId,displayName:name,credentialId:b64u(c.rawId),attestationObject:b64u(c.response.attestationObject),clientDataJSON:b64u(c.response.clientDataJSON),turnstileToken:(window.turnstile?window.turnstile.getResponse():'')})});" ++
   "if(!r.ok)throw new Error(errTxt((await r.json().catch(()=>({}))).error));location.href=postAuthHref();}catch(e){errEl.textContent=e.message||'Failed';btn.disabled=false;}}" ++
   "if($('setupForm'))$('setupForm').onsubmit=e=>{e.preventDefault();doReg('/api/v1/auth/setup/options','/api/v1/auth/setup/verify',($('setupName').value||'').trim()||'Owner',($('setupTok')?.value||'').trim(),$('setupErr'),$('setupBtn'));};" ++
   "if($('signupForm'))$('signupForm').onsubmit=e=>{e.preventDefault();doReg('/api/v1/auth/signup/options','/api/v1/auth/signup/verify',($('signupName').value||'').trim()||'User','',$('signupErr'),$('signupBtn'));};" ++
@@ -54,14 +54,17 @@ def script : String :=
   "qrIv=setInterval(async()=>{const p=await fetch('/api/v1/auth/qr/poll?code='+encodeURIComponent(r.code),{headers:{'X-RC-Poll-Secret':qrSecret}}).then(x=>x.json()).catch(()=>({}));" ++
   "if(p.status==='approved'){clearInterval(qrIv);qrIv=null;location.href=postAuthHref();}else if(p.status==='denied'){clearInterval(qrIv);qrIv=null;qrSecret='';if($('qrBox'))$('qrBox').hidden=true;$('loginErr').textContent='QR denied.';}else if(p.status==='expired'){clearInterval(qrIv);qrIv=null;qrSecret='';$('qrBox').hidden=true;$('loginErr').textContent='QR expired.';}},2000);};" ++
   -- Sidebar collapse & sign-out
-  "if($('toggleSide'))$('toggleSide').onclick=()=>{const h=document.documentElement;h.dataset.sidebar=h.dataset.sidebar==='closed'?'open':'closed';};" ++
+  "const closeMob=()=>{delete document.documentElement.dataset.mobNav;if($('mobBackdrop'))$('mobBackdrop').hidden=true;};" ++
+  "if($('mobMenuBtn'))$('mobMenuBtn').onclick=()=>{const h=document.documentElement,op=h.dataset.mobNav==='open';if(op)closeMob();else{h.dataset.mobNav='open';if($('mobBackdrop'))$('mobBackdrop').hidden=false;}};" ++
+  "if($('mobBackdrop'))$('mobBackdrop').onclick=closeMob;" ++
+  "if($('toggleSide'))$('toggleSide').onclick=()=>{const h=document.documentElement;if(innerWidth<=760){closeMob();return;}h.dataset.sidebar=h.dataset.sidebar==='closed'?'open':'closed';};" ++
   "if($('signOutBtn'))$('signOutBtn').onclick=async()=>{await fetch('/api/v1/auth/logout',{method:'POST'});try{localStorage.removeItem('rc_ctrl_id');localStorage.removeItem('rc_ctrl_pub');localStorage.removeItem('rc_ctrl_priv');const db=await idbOpen();db.transaction('keys','readwrite').objectStore('keys').delete('control-key');}catch(_){}location.href='/';};" ++
   "document.querySelectorAll('[data-dev-link]').forEach(el=>{el.onclick=()=>{location.href='/devices/'+encodeURIComponent(el.dataset.devLink);};});" ++
   "document.querySelectorAll('[data-close-dlg]').forEach(el=>{el.onclick=()=>{const d=document.getElementById(el.dataset.closeDlg);if(d)d.close();};});" ++
   -- Confirm dialog & context menus
   "let cFn=null,activeWs=null;const closeCtx=()=>{if($('ctxMenu'))$('ctxMenu').hidden=true;};" ++
   "document.addEventListener('click',e=>{if(!e.target.closest('.ctx-menu')&&!e.target.closest('.row-more'))closeCtx();});" ++
-  "document.addEventListener('keydown',e=>{if(e.key==='Escape')closeCtx();});" ++
+  "document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeCtx();closeMob();}});" ++
   "if($('confirmOkBtn'))$('confirmOkBtn').onclick=async()=>{$('confirmDlg').close();if(cFn){const f=cFn;cFn=null;await f();}};" ++
   "const ask=(t,m,f)=>{$('confirmTitle').textContent=t;$('confirmMsg').textContent=m;cFn=f;$('confirmDlg').showModal();};" ++
   "const ctx=(b,items)=>{const m=$('ctxMenu');m.innerHTML=items.map((it,i)=>'<button class=\"ctx-item'+(it.d?' danger':'')+'\" data-i=\"'+i+'\">'+it.l+'</button>').join('');" ++
@@ -103,10 +106,14 @@ def script : String :=
   "const sig=await signHex(prep.signaturePayload);const open=await fetch('/api/v1/control/open',{method:'POST',body:JSON.stringify({deviceId:dev,keyId:c.id,grant:prep.grant,signature:sig})}).then(r=>r.json());" ++
   "if(!open.ticket)throw new Error(errTxt(open.error));ticket=open.ticket;}catch(e){if($('termSt'))$('termSt').textContent='authorization failed';return;}" ++
   "ws=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/api/v1/terminal/'+encodeURIComponent(dev)+'?ticket='+encodeURIComponent(ticket));activeWs=ws;" ++
-  "const out=$('termOut');$('closeTermBtn').onclick=()=>{ws.close();activeWs=null;$('termMount').innerHTML='';};" ++
-  "ws.onopen=()=>{$('termSt').textContent='connected';out.focus();ws.send(JSON.stringify({type:'resize',cols:Math.max(40,Math.floor(out.clientWidth/8)),rows:Math.max(12,Math.floor(out.clientHeight/18))}));};" ++
-  "ws.onclose=()=>{if($('termSt'))$('termSt').textContent='disconnected';if(activeWs===ws)activeWs=null;};" ++
+  "const out=$('termOut');const sendSz=()=>{if(ws.readyState===1)ws.send(JSON.stringify({type:'resize',cols:Math.max(40,Math.floor(out.clientWidth/8)),rows:Math.max(12,Math.floor(out.clientHeight/18))}));};" ++
+  "const ro=typeof ResizeObserver!=='undefined'?new ResizeObserver(sendSz):null;if(ro)ro.observe(out);window.addEventListener('resize',sendSz);" ++
+  "const cleanTerm=()=>{if(ro)ro.disconnect();window.removeEventListener('resize',sendSz);};" ++
+  "$('closeTermBtn').onclick=()=>{cleanTerm();ws.close();activeWs=null;$('termMount').innerHTML='';};" ++
+  "ws.onopen=()=>{$('termSt').textContent='connected';out.focus();sendSz();};" ++
+  "ws.onclose=()=>{cleanTerm();if($('termSt'))$('termSt').textContent='disconnected';if(activeWs===ws)activeWs=null;};" ++
   "ws.onmessage=e=>{const s=String(e.data).replace(/\\x1b\\][^\\x07]*\\x07/g,'').replace(/\\x1b\\[[0-9;?]*[a-zA-Z]/g,'').replace(/\\x1b\\([A-Z0-9]/g,'');out.textContent+=s;if(out.textContent.length>200000)out.textContent=out.textContent.slice(-100000);out.scrollTop=out.scrollHeight;};" ++
+  "out.onpaste=e=>{if(ws.readyState!==1)return;const t=(e.clipboardData||window.clipboardData)?.getData('text');if(t){e.preventDefault();ws.send(JSON.stringify({type:'input',data:t}));}};" ++
   "out.onkeydown=e=>{if(ws.readyState!==1)return;const d=mapKey(e);if(d){e.preventDefault();ws.send(JSON.stringify({type:'input',data:d}));}};};" ++
   -- Live SSE presence reload (guarded against active terminal / revealed key) + hash approval flows
   "if($('signOutBtn')){try{const es=new EventSource('/api/v1/events');const rel=()=>{if(!activeWs&&(!$('newKeyBox')||$('newKeyBox').hidden))location.reload();};es.addEventListener('device.online',rel);es.addEventListener('device.offline',rel);}catch(_){}}" ++
