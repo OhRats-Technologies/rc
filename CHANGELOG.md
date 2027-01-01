@@ -2,6 +2,14 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.25.5] - 2027-01-01
+
+### Performance & Concurrency
+- Eliminated Node WebSocket head-of-line blocking: `Rc.NodeFrames.handleTextMsg` now dispatches blocking tool/exec/upgrade frames (`exec.run`, `process.status`, `process_input`, `process_cancel`, `image.view`, `exec.server`, `node.upgrade`) to background `IO.asTask` workers.
+- Added `Rc.NodePty.TxQueue` owned exclusively by the `Rc.NodeAgent.bridgeLoop` thread so OpenSSL `SSL*` reads/writes remain strictly single-threaded while replies flush within <=10ms under load and 250ms when idle.
+- Serialized `Rc.LiveMcp.ProcEnv` state mutations with a `Std.Mutex Unit` (releasing the lock during `waitForProc` sleeps) and raised `RC_MAX_PROCS` in `rc_spawn.c` from 16 to 64.
+- Added `E2E 4c` to `node-e2e.py` verifying 5 concurrent fast MCP calls complete in <2s while a 3s `process_run` is waiting.
+
 ## [0.25.4] - 2027-01-01
 
 ### Security & Proven Policy

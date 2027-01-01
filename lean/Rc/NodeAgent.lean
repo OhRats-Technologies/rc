@@ -126,7 +126,7 @@ def connectWs (e : Enrollment.Entry) : IO (Except String (UInt32 × ByteArray)) 
               else
                 let _ ← RealFFI.tlsClose h; pure (.error s!"upgrade rejected: {statusLine}")
 
-partial def drainFrames (ctx : NodeFrames.NodeCtx)
+partial def drainFrames (ctx : NodeFrames.NodeCtx) (tx : NodePty.TxQueue)
     (h : UInt32) (buf : ByteArray) : IO (Bool × ByteArray) := do
   if WsRelay.frameBufferTooLarge buf then
     let _ ← sendMasked h .close ByteArray.empty
@@ -138,20 +138,28 @@ partial def drainFrames (ctx : NodeFrames.NodeCtx)
       | .close => let _ ← sendMasked h .close ByteArray.empty; pure (false, ByteArray.empty)
       | .ping =>
           let ok ← sendMasked h .pong f.payload
-          if !ok then pure (false, ByteArray.empty) else drainFrames ctx h rem
-      | .pong => drainFrames ctx h rem
+          if !ok then pure (false, ByteArray.empty) else drainFrames ctx tx h rem
+      | .pong => drainFrames ctx tx h rem
       | .text | .binary =>
-          NodeFrames.handleTextMsg ctx h ((String.fromUTF8? f.payload).getD "")
-          drainFrames ctx h rem
-      | _ => drainFrames ctx h rem
+          NodeFrames.handleTextMsg ctx tx ((String.fromUTF8? f.payload).getD "")
+          drainFrames ctx tx h rem
+      | _ => drainFrames ctx tx h rem
 
-partial def bridgeLoop (ctx : NodeFrames.NodeCtx)
+private def flushTx (tx : NodePty.TxQueue) (h : UInt32) : IO Bool := do
+  let pending ← tx.drain
+  for bs in pending do
+    if !(← sendMasked h .text bs) then return false
+  pure true
+
+partial def bridgeLoop (ctx : NodeFrames.NodeCtx) (tx : NodePty.TxQueue)
     (h : UInt32) (buf : ByteArray) (lastRxMs : Nat) (pingSentAt : Option Nat) : IO Unit := do
   let ptyRef := ctx.2.2.2.1
-  let (alive, buf) ← drainFrames ctx h buf
+  if !(← flushTx tx h) then return
+  let (alive, buf) ← drainFrames ctx tx h buf
   if !alive then return
+  if !(← flushTx tx h) then return
   if let some p ← ptyRef.get then
-    match ← RealFFI.pollFd p.fd 20 with
+    match ← RealFFI.pollFd p.fd 10 with
     | some true =>
         match ← RealFFI.socketRead p.fd 16384 with
         | some bs =>
@@ -159,7 +167,9 @@ partial def bridgeLoop (ctx : NodeFrames.NodeCtx)
             else if !(← sendMasked h .text bs) then return
         | none => closePty p; ptyRef.set none
     | _ => pure ()
-  let pollMs : UInt32 := if (← ptyRef.get).isSome then 20 else 250
+  let queued := !(← tx.frames.get).isEmpty
+  let busy := (← tx.inFlight.get) > 0 || (← ptyRef.get).isSome
+  let pollMs : UInt32 := if queued then 0 else if busy then 10 else 250
   match ← RealFFI.tlsPoll h pollMs with
   | none => return
   | some false =>
@@ -167,12 +177,12 @@ partial def bridgeLoop (ctx : NodeFrames.NodeCtx)
       match pingSentAt with
       | some t =>
           if now - t ≥ 15000 then return
-          else bridgeLoop ctx h buf lastRxMs pingSentAt
+          else bridgeLoop ctx tx h buf lastRxMs pingSentAt
       | none =>
           if now - lastRxMs ≥ 20000 then
             if !(← sendMasked h .ping ByteArray.empty) then return
-            else bridgeLoop ctx h buf lastRxMs (some now)
-          else bridgeLoop ctx h buf lastRxMs none
+            else bridgeLoop ctx tx h buf lastRxMs (some now)
+          else bridgeLoop ctx tx h buf lastRxMs none
   | some true =>
       match ← RealFFI.tlsRead h 32768 with
       | none => return
@@ -180,7 +190,7 @@ partial def bridgeLoop (ctx : NodeFrames.NodeCtx)
           if bs.size == 0 then return
           else
             let now ← FFI.nowMs
-            bridgeLoop ctx h (buf ++ bs) now none
+            bridgeLoop ctx tx h (buf ++ bs) now none
 
 partial def runLoop (e : Enrollment.Entry) (revokedFlag : IO.Ref Bool)
     (env : LiveMcp.ProcEnv) (lockRef : LockRef) (nonceRef : IO.Ref NonceStore.Registry) : IO Unit := do
@@ -198,8 +208,9 @@ partial def runLoop (e : Enrollment.Entry) (revokedFlag : IO.Ref Bool)
       let ptyGrantRef : NodeFrames.PtyGrantRef ← IO.mkRef none
       let clk : Permit.ClockPolicy := ⟨⟨← clockSkewMs⟩⟩
       let ctx := (e, env, lockRef, ptyRef, ptyGrantRef, clk, nonceRef)
+      let tx ← NodePty.TxQueue.init
       let initMs ← FFI.nowMs
-      try bridgeLoop ctx h leftover initMs none finally
+      try bridgeLoop ctx tx h leftover initMs none finally
         if let some p ← ptyRef.get then closePty p
         let _ ← RealFFI.tlsClose h
       IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: disconnected; reconnecting in 3s"

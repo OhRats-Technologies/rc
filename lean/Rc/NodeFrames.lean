@@ -15,6 +15,7 @@ import Rc.NodePty
 import Rc.NodeUpgrade
 import Rc.NodeLockStore
 import Rc.NonceStore
+import Std.Sync.Mutex
 
 /-!
 # Rc.NodeFrames: Verified Node frame handling (lock sync, grants, tools, PTY)
@@ -43,7 +44,7 @@ def mkProcEnv : IO LiveMcp.ProcEnv := do
   let lim := max 1 rawLim
   pure { stateDir := stateDir, journalLimit := lim, hLim := by show 0 < max 1 rawLim; omega,
          readChunk := 65536, regRef := ← IO.mkRef Replay.Registry.empty,
-         procsRef := ← IO.mkRef [] }
+         procsRef := ← IO.mkRef [], mu := ← Std.Mutex.new () }
 
 abbrev NodeCtx := Enrollment.Entry × LiveMcp.ProcEnv × LockRef ×
   IO.Ref (Option ActivePty) × PtyGrantRef × Permit.ClockPolicy × IO.Ref NonceStore.Registry
@@ -107,33 +108,33 @@ def resultTypeOf : String → String
 
 def handleToolFrame (e : Enrollment.Entry) (env : LiveMcp.ProcEnv) (lockRef : LockRef)
     (nonceRef : IO.Ref NonceStore.Registry)
-    (clk : Permit.ClockPolicy) (h : UInt32) (j : Json.Value) (typ : String) : IO Unit := do
+    (clk : Permit.ClockPolicy) (tx : NodePty.TxQueue) (j : Json.Value) (typ : String) : IO Unit := do
   let reqId := (Json.getStr j "reqId").getD ""
   let now : WallMs := ⟨← FFI.nowMs⟩
   let reqCap := if typ == "process.status" then Cap.mcpObserve else Cap.mcpTerminal
   match ← verifyGrantFrame e lockRef nonceRef clk now j reqCap with
-  | none => NodePty.replyErr h (resultTypeOf typ) reqId "grant_not_recognized"
+  | none => NodePty.replyErr tx (resultTypeOf typ) reqId "grant_not_recognized"
   | some (owner, nonce) =>
       if typ == "exec.run" then
         let argv := Json.getStrs j "argv"
         let cwd := (Json.getStr j "cwd").getD ""
         let idem := (Json.getStr j "idempotency_key").bind fun s => if s.isEmpty then none else some s
         match ← LiveMcp.runProcessOwned env owner e.deviceId argv cwd idem with
-        | .error er => NodePty.replyErr h "exec.result" reqId er
+        | .error er => NodePty.replyErr tx "exec.result" reqId er
         | .ok proc =>
             let waitMs := min ((Json.getNat j "waitSeconds").getD 0) 60 * 1000
             if waitMs > 0 then LiveMcp.waitForProc env owner e.deviceId proc.id waitMs else pure ()
             match ← LiveMcp.readStatusOwned env owner e.deviceId proc.id 0 65536 with
-            | .error er => NodePty.replyErr h "exec.result" reqId er
-            | .ok obj => NodePty.replyResult h "exec.result" reqId obj
+            | .error er => NodePty.replyErr tx "exec.result" reqId er
+            | .ok obj => NodePty.replyResult tx "exec.result" reqId obj
       else if typ == "process.status" then
         let pid := (Json.getStr j "processId").getD ""
         let waitMs := min ((Json.getNat j "waitSeconds").getD 0) 60 * 1000
         if waitMs > 0 then LiveMcp.waitForProc env owner e.deviceId pid waitMs else pure ()
         match ← LiveMcp.readStatusOwned env owner e.deviceId pid
             ((Json.getNat j "cursor").getD 0) ((Json.getNat j "maxBytes").getD 65536) with
-        | .error er => NodePty.replyErr h "process.result" reqId er
-        | .ok obj => NodePty.replyResult h "process.result" reqId obj
+        | .error er => NodePty.replyErr tx "process.result" reqId er
+        | .ok obj => NodePty.replyResult tx "process.result" reqId obj
       else if typ == "process_input" then
         let pid := (Json.getStr j "processId").getD ""
         let dataStr := (Json.getStr j "data").getD ""
@@ -141,30 +142,30 @@ def handleToolFrame (e : Enrollment.Entry) (env : LiveMcp.ProcEnv) (lockRef : Lo
             (WebAuthn.decodeBase64 dataStr).getD ByteArray.empty else dataStr.toUTF8
         match ← LiveMcp.writeInputOwned env owner e.deviceId pid bytes
             ((Json.getBool j "eof").getD false) nonce with
-        | .error er => NodePty.replyErr h "process.result" reqId er
-        | .ok n => NodePty.replyResult h "process.result" reqId (.obj [
+        | .error er => NodePty.replyErr tx "process.result" reqId er
+        | .ok n => NodePty.replyResult tx "process.result" reqId (.obj [
             ("deviceId", .str e.deviceId), ("processId", .str pid),
             ("acceptedBytes", .num (n : Int)), ("stdinClosed", .bool ((Json.getBool j "eof").getD false))])
       else if typ == "process_cancel" then
         let pid := (Json.getStr j "processId").getD ""
         let sigName := (Json.getStr j "signal").getD "TERM"
         match ← LiveMcp.cancelOwned env owner e.deviceId pid sigName nonce with
-        | .error er => NodePty.replyErr h "process.result" reqId er
-        | .ok _ => NodePty.replyResult h "process.result" reqId (.obj [
+        | .error er => NodePty.replyErr tx "process.result" reqId er
+        | .ok _ => NodePty.replyResult tx "process.result" reqId (.obj [
             ("processId", .str pid), ("signal", .str sigName), ("accepted", .bool true)])
       else if typ == "image.view" then
         let path := (Json.getStr j "path").getD ""
         let home := (← IO.getEnv "HOME").getD "."
         match ← LiveImage.viewImageFile home path 8388608 with
-        | .error er => NodePty.replyErr h "image.result" reqId er
+        | .error er => NodePty.replyErr tx "image.result" reqId er
         | .ok (mime, bytes, size) =>
             let structured : Json.Value := .obj [("deviceId", .str e.deviceId), ("path", .str path),
               ("mimeType", .str mime), ("sizeBytes", .num (size : Int))]
             let b64 := WebAuthn.encodeBase64Std bytes
-            NodePty.sendJson h (.obj [("type", .str "image.result"), ("reqId", .str reqId),
+            NodePty.sendJson tx (.obj [("type", .str "image.result"), ("reqId", .str reqId),
               ("result", structured),
               ("content", .arr [.obj [("type", .str "image"), ("data", .str b64), ("mimeType", .str mime)]])])
-      else NodePty.replyErr h (resultTypeOf typ) reqId "unknown_frame"
+      else NodePty.replyErr tx (resultTypeOf typ) reqId "unknown_frame"
 
 /-- Canonical payload signed by the pinned server key for HTTP API/CLI exec frames.
 Binds device, nonce, owner, expiry, and argv/cwd hash. Node verifies signature,
@@ -175,7 +176,7 @@ def serverExecPayload (deviceId nonce ownerUser : String) (expiresAtMs : Nat) (a
      FFI.sha256 (Json.stringify (.obj [("argv", .arr (argv.map Json.Value.str)), ("cwd", .str cwd)])).toUTF8]
 
 def handleServerExec (e : Enrollment.Entry) (env : LiveMcp.ProcEnv) (lockRef : LockRef)
-    (nonceRef : IO.Ref NonceStore.Registry) (h : UInt32) (j : Json.Value) : IO Unit := do
+    (nonceRef : IO.Ref NonceStore.Registry) (tx : NodePty.TxQueue) (j : Json.Value) : IO Unit := do
   let reqId := (Json.getStr j "reqId").getD ""
   let argv := Json.getStrs j "argv"
   let cwd := (Json.getStr j "cwd").getD ""
@@ -192,17 +193,17 @@ def handleServerExec (e : Enrollment.Entry) (env : LiveMcp.ProcEnv) (lockRef : L
       if sigOk && lockOk && (← NonceStore.claimIO nonceRef now.ms (expiresAt - now.ms) "server-exec" nonce) then
         let owner : LiveMcp.ProcOwner := ⟨ownerUser, "api", "server-exec"⟩
         match ← LiveMcp.runProcessOwned env owner e.deviceId argv cwd none with
-        | .error er => NodePty.replyErr h "exec.result" reqId er
+        | .error er => NodePty.replyErr tx "exec.result" reqId er
         | .ok proc =>
             let waitMs := min ((Json.getNat j "waitSeconds").getD 0) 60 * 1000
             if waitMs > 0 then LiveMcp.waitForProc env owner e.deviceId proc.id waitMs else pure ()
             match ← LiveMcp.readStatusOwned env owner e.deviceId proc.id 0 65536 with
-            | .error er => NodePty.replyErr h "exec.result" reqId er
-            | .ok obj => NodePty.replyResult h "exec.result" reqId obj
-      else NodePty.replyErr h "exec.result" reqId "server_signature_invalid"
-  | _, _, _ => NodePty.replyErr h "exec.result" reqId "server_signature_invalid"
+            | .error er => NodePty.replyErr tx "exec.result" reqId er
+            | .ok obj => NodePty.replyResult tx "exec.result" reqId obj
+      else NodePty.replyErr tx "exec.result" reqId "server_signature_invalid"
+  | _, _, _ => NodePty.replyErr tx "exec.result" reqId "server_signature_invalid"
 
-def handleTextMsg (ctx : NodeCtx) (h : UInt32) (txt : String) : IO Unit := do
+def handleTextMsg (ctx : NodeCtx) (tx : NodePty.TxQueue) (txt : String) : IO Unit := do
   let (e, env, lockRef, ptyRef, ptyGrantRef, clk, nonceRef) := ctx
   match Json.parse txt with
   | none => pure ()
@@ -241,10 +242,11 @@ def handleTextMsg (ctx : NodeCtx) (h : UInt32) (txt : String) : IO Unit := do
                 if cols > 0 && rows > 0 then let _ ← RealFFI.ptyResize p.pid cols.toUInt32 rows.toUInt32; pure () else pure ()
               else pure ()
           | _, _ => pure ()
-      | "exec.server" => handleServerExec e env lockRef nonceRef h j
-      | "node.upgrade" => NodeUpgrade.handleUpgrade e nonceRef h j
+      | "exec.server" => tx.spawnWorker (handleServerExec e env lockRef nonceRef tx j)
+      | "node.upgrade" => tx.spawnWorker (NodeUpgrade.handleUpgrade e nonceRef tx j)
       | "exec.run" | "process.status" | "process_input" | "process_cancel" | "image.view" =>
-          handleToolFrame e env lockRef nonceRef clk h j ((Json.getStr j "type").getD "")
+          let typ := (Json.getStr j "type").getD ""
+          tx.spawnWorker (handleToolFrame e env lockRef nonceRef clk tx j typ)
       | _ => pure ()
 
 end Rc.NodeFrames

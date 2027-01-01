@@ -18,7 +18,7 @@
  * Pipe/master fds are NEVER closed here on reap: Lean owns their lifetime
  * via fdClose -> rc_forget_fd. Because unreaped/unclosed fds stay open in
  * this process, their fd numbers cannot be reused by a later spawn. */
-#define RC_MAX_PROCS 16
+#define RC_MAX_PROCS 64
 typedef struct {
     pid_t pid;
     int stdin_fd;

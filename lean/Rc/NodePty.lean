@@ -75,22 +75,35 @@ def revalidatePty (e : Enrollment.Entry) (lockRef : LockRef) (ptyRef : IO.Ref (O
   | _, _ => pure none
 
 
-def sendMasked (h : UInt32) (op : WsRelay.WsOpcode) (payload : ByteArray) : IO Bool := do
-  let mask ← FFI.freshBytes 4
-  RealFFI.tlsWrite h (WsRelay.encodeClientFrame op payload mask)
+/-- Outbound WebSocket frame queue owned by the single `NodeAgent.bridgeLoop`
+TLS thread, so background worker tasks never touch OpenSSL `SSL*` concurrently. -/
+structure TxQueue where
+  frames : IO.Ref (List ByteArray)
+  inFlight : IO.Ref Nat
 
+def TxQueue.init : IO TxQueue := do
+  pure ⟨← IO.mkRef [], ← IO.mkRef 0⟩
 
-def sendJson (h : UInt32) (v : Json.Value) : IO Unit := do
-  let _ ← sendMasked h .text (Json.stringify v).toUTF8
+def TxQueue.enqueueText (q : TxQueue) (txt : String) : IO Unit :=
+  q.frames.modify (· ++ [txt.toUTF8])
+
+def TxQueue.drain (q : TxQueue) : IO (List ByteArray) :=
+  q.frames.modifyGet fun xs => (xs, [])
+
+def TxQueue.spawnWorker (q : TxQueue) (act : IO Unit) : IO Unit := do
+  q.inFlight.modify (· + 1)
+  let _ ← IO.asTask (prio := .dedicated) do
+    try act finally q.inFlight.modify (· - 1)
   pure ()
 
+def sendJson (tx : TxQueue) (v : Json.Value) : IO Unit :=
+  tx.enqueueText (Json.stringify v)
 
-def replyErr (h : UInt32) (typ reqId err : String) : IO Unit :=
-  sendJson h (.obj [("type", .str typ), ("reqId", .str reqId), ("error", .str err)])
+def replyErr (tx : TxQueue) (typ reqId err : String) : IO Unit :=
+  sendJson tx (.obj [("type", .str typ), ("reqId", .str reqId), ("error", .str err)])
 
-
-def replyResult (h : UInt32) (typ reqId : String) (result : Json.Value) : IO Unit :=
-  sendJson h (.obj [("type", .str typ), ("reqId", .str reqId), ("result", result)])
+def replyResult (tx : TxQueue) (typ reqId : String) (result : Json.Value) : IO Unit :=
+  sendJson tx (.obj [("type", .str typ), ("reqId", .str reqId), ("result", result)])
 
 
 /-- Effective server pin: the durably pinned key, or — only when storage had

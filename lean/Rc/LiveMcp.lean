@@ -6,6 +6,7 @@ import Rc.Journal
 import Rc.Json
 import Rc.Exec
 import Rc.WebAuthn
+import Std.Sync.Mutex
 
 /-! # Rc.LiveMcp: Node-local managed process engine (owned processes)
 Runs on Nodes/local CLI, never the hosted server for remote requests: owner+device
@@ -43,6 +44,7 @@ structure ProcEnv where
   readChunk : Nat
   regRef : IO.Ref Replay.Registry
   procsRef : IO.Ref (List LiveProc)
+  mu : Std.Mutex Unit
 
 def ownsProc (p : LiveProc) (o : ProcOwner) (deviceId : String) : Bool :=
   decide (p.owner = o ∧ p.deviceId = deviceId)
@@ -112,15 +114,18 @@ private def pruneTerminal (ps : List LiveProc) : List LiveProc :=
         else go (p :: acc) termLeft rest
   go [] 100 ps
 
-def drainAll (env : ProcEnv) : IO Unit := do
+private def drainAllUnlocked (env : ProcEnv) : IO Unit := do
   let ps ← env.procsRef.get
   env.procsRef.set (pruneTerminal (← ps.mapM (drainProc env)))
+
+def drainAll (env : ProcEnv) : IO Unit :=
+  env.mu.atomically fun _ => drainAllUnlocked env
 
 def runProcessOwned (env : ProcEnv) (owner : ProcOwner) (deviceId : String)
     (argv : List String) (cwd : String) (idemKey : Option String) : IO (Except String LiveProc) := do
   if argv.isEmpty then pure (.error "empty_argv")
   else if deviceId.isEmpty then pure (.error "empty_device_id")
-  else do
+  else env.mu.atomically fun _ => do
     let kNorm := idemKey.bind fun s => if s.isEmpty then none else some s
     let existing ←
       match kNorm with
@@ -172,12 +177,13 @@ def waitForProc (env : ProcEnv) (o : ProcOwner) (deviceId procId : String)
       match fuel with
       | 0 => pure ()
       | f + 1 => do
-          drainAll env
-          match ← findOwned env o deviceId procId with
-          | none => pure ()
-          | some p =>
-              if isTerminal p then pure ()
-              else do
+          let done ← env.mu.atomically fun _ => do
+            drainAllUnlocked env
+            match ← findOwned env o deviceId procId with
+            | none => pure true
+            | some p => pure (isTerminal p)
+          if done then pure ()
+          else do
                 let now ← FFI.nowMs
                 if now - start ≥ waitMs then pure ()
                 else do
@@ -202,14 +208,16 @@ def formatStatusObj (p : LiveProc) (cursor maxBytes : Nat) : Json.Value :=
   match p.signalName with | none => .obj withExit | some s => .obj (withExit ++ [("signal", .str s)])
 
 def readStatusOwned (env : ProcEnv) (o : ProcOwner) (deviceId procId : String)
-    (cursor maxBytes : Nat) : IO (Except String Json.Value) := do
-  drainAll env
-  match ← findOwned env o deviceId procId with
-  | none => pure (.error "unknown_process")
-  | some p => pure (.ok (formatStatusObj p cursor maxBytes))
+    (cursor maxBytes : Nat) : IO (Except String Json.Value) :=
+  env.mu.atomically fun _ => do
+    drainAllUnlocked env
+    match ← findOwned env o deviceId procId with
+    | none => pure (.error "unknown_process")
+    | some p => pure (.ok (formatStatusObj p cursor maxBytes))
 
 def writeInputOwned (env : ProcEnv) (o : ProcOwner) (deviceId procId : String)
-    (data : ByteArray) (eof : Bool) (nonce : String) : IO (Except String Nat) := do
+    (data : ByteArray) (eof : Bool) (nonce : String) : IO (Except String Nat) :=
+  env.mu.atomically fun _ => do
   match ← findOwned env o deviceId procId with
   | none => pure (.error "unknown_process")
   | some p => do
@@ -241,7 +249,7 @@ def cancelOwned (env : ProcEnv) (o : ProcOwner) (deviceId procId sigName nonce :
     IO (Except String Unit) := do
   match Signal.parse? sigName with
   | none => pure (.error "invalid_signal")
-  | some sig => do
+  | some sig => env.mu.atomically fun _ => do
       match ← findOwned env o deviceId procId with
       | none => pure (.error "unknown_process")
       | some p => do

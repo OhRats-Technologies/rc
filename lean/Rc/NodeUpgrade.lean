@@ -25,7 +25,7 @@ def upgradePayload (deviceId nonce : String) (expiresAtMs : Nat) : ByteArray :=
     [deviceId.toUTF8, nonce.toUTF8, encodeNat expiresAtMs]
 
 def handleUpgrade (e : Enrollment.Entry) (nonceRef : IO.Ref NonceStore.Registry)
-    (h : UInt32) (j : Json.Value) : IO Unit := do
+    (tx : NodePty.TxQueue) (j : Json.Value) : IO Unit := do
   let reqId := (Json.getStr j "reqId").getD ""
   let nonce := (Json.getStr j "nonce").getD ""
   let expiresAt := (Json.getNat j "expiresAt").getD 0
@@ -38,16 +38,16 @@ def handleUpgrade (e : Enrollment.Entry) (nonceRef : IO.Ref NonceStore.Registry)
       if sigOk && (← NonceStore.claimIO nonceRef now.ms (expiresAt - now.ms) "node-upgrade" nonce) then
         match ← Upgrade.upgradeToLatest with
         | .error er =>
-            NodePty.replyErr h "node.upgradeResult" reqId er
+            NodePty.replyErr tx "node.upgradeResult" reqId er
         | .ok ver =>
             let replaced := ver != Upgrade.currentVersion
-            NodePty.replyResult h "node.upgradeResult" reqId (.obj [
+            NodePty.replyResult tx "node.upgradeResult" reqId (.obj [
               ("ok", .bool true), ("version", .str ver), ("replaced", .bool replaced)])
             if replaced then do
               IO.eprintln s!"rc-node [{e.deviceId}]: upgraded to v{ver}; exiting for service restart on new binary"
               IO.sleep 300
               IO.Process.exit 1
-      else NodePty.replyErr h "node.upgradeResult" reqId "server_signature_invalid"
-  | _, _ => NodePty.replyErr h "node.upgradeResult" reqId "server_signature_invalid"
+      else NodePty.replyErr tx "node.upgradeResult" reqId "server_signature_invalid"
+  | _, _ => NodePty.replyErr tx "node.upgradeResult" reqId "server_signature_invalid"
 
 end Rc.NodeUpgrade

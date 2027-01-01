@@ -485,6 +485,27 @@ def main():
                            "RC_MCP_CLIENT_ID": client_id})
         assert "PASS sdk process_cancel" in sdk_out, sdk_out
         print("E2E 4b (MCP SDK Client: connect/listTools/machines_list/process_run+input+status+cancel): OK")
+        # E2E 4c: Concurrent MCP calls must not head-of-line block behind a slow waitSeconds process_run.
+        import concurrent.futures as _cf
+        def _mcp_run(argv, ws, rid):
+            t0 = time.monotonic()
+            st_c, raw_c, _ = req("POST", "/mcp", {"jsonrpc": "2.0", "id": rid, "method": "tools/call",
+                "params": {"name": "process_run", "arguments": {"deviceId": dev_id, "argv": argv, "waitSeconds": ws}}}, headers=mcp_h)
+            return time.monotonic() - t0, st_c, json.loads(raw_c)
+        with _cf.ThreadPoolExecutor(max_workers=6) as _ex:
+            slow_fut = _ex.submit(_mcp_run, ["sleep", "3"], 5, 400)
+            time.sleep(0.15)
+            fast_futs = [_ex.submit(_mcp_run, ["echo", f"conc-{i}"], 5, 401 + i) for i in range(5)]
+            for i, ff in enumerate(fast_futs):
+                dt, st_c, body_c = ff.result(timeout=10)
+                sc = body_c["result"].get("structuredContent") or body_c["result"]
+                assert st_c == 200 and sc.get("exitCode") == 0, (i, dt, st_c, body_c)
+                assert any(f"conc-{i}" in c.get("data", "") for c in sc.get("chunks", [])), (i, sc)
+                assert dt < 2.0, f"head-of-line blocked: fast call {i} took {dt:.2f}s"
+            dt_s, st_s, body_s = slow_fut.result(timeout=10)
+            sc_s = body_s["result"].get("structuredContent") or body_s["result"]
+            assert st_s == 200 and sc_s.get("exitCode") == 0, (dt_s, st_s, body_s)
+        print("E2E 4c (Concurrent MCP: 5 fast calls finish <2s during slow 3s process_run): OK")
         print("E2E 4 (Real remote exec via HTTP + real OAuth MCP + MCP schemas): OK")
 
         # 5. Server Restart Persistence (live device + OAuth token survive + refresh rotation
