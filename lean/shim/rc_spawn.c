@@ -29,6 +29,19 @@ static rc_slot *rc_slots = NULL;
 static int rc_max_procs = 0;
 static pthread_mutex_t rc_slot_mu = PTHREAD_MUTEX_INITIALIZER;
 
+/* Parse a non-negative decimal env value without libc atoi/strtol: glibc
+ * 2.38+ headers redirect those to __isoc23_* symbols that the Lean
+ * toolchain's older link sysroot cannot resolve (CI link failure). */
+static int rc_env_nat(const char *e, int fallback) {
+    if (e == NULL || *e == '\0') return fallback;
+    int n = 0, digits = 0;
+    for (const char *p = e; *p >= '0' && *p <= '9'; p++) {
+        if (++digits > 7) return fallback; /* absurd values ignored */
+        n = n * 10 + (*p - '0');
+    }
+    return (digits > 0 && n > 0) ? n : fallback;
+}
+
 /* Process table capacity is operator-configurable at the deployment edge
  * (RC_MAX_PROCS env, default 256): the previously hardcoded 64 made bursts
  * of concurrent MCP process_run calls hit spawn_failed. Sized once, lazily,
@@ -37,12 +50,7 @@ static pthread_mutex_t rc_slot_mu = PTHREAD_MUTEX_INITIALIZER;
 static void rc_slots_init(void) {
     pthread_mutex_lock(&rc_slot_mu);
     if (rc_slots == NULL) {
-        int n = 256;
-        const char *e = getenv("RC_MAX_PROCS");
-        if (e != NULL && *e != '\0') {
-            int v = atoi(e);
-            if (v > 0) n = v;
-        }
+        int n = rc_env_nat(getenv("RC_MAX_PROCS"), 256);
         rc_slot *t = calloc((size_t)n, sizeof(rc_slot));
         if (t != NULL) { rc_slots = t; rc_max_procs = n; }
     }
