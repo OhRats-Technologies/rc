@@ -31,6 +31,9 @@ RUN set -eu; \
 ENV PATH="/root/.elan/bin:${PATH}"
 WORKDIR /src
 COPY lean ./lean
+# build-exe.sh runs the size/bytearray gates from the repo root (cd ..),
+# so the root scripts/ they live in must exist in the build image too.
+COPY scripts/check-bytearray-access.sh scripts/check-source-size.sh ./scripts/
 RUN cd lean && lake build Rc && sh scripts/build-exe.sh
 
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
