@@ -3,9 +3,9 @@
 -/
 namespace Rc.Version
 
-def rcVersion : String := "0.25.3"
+def rcVersion : String := "0.25.4"
 def serverVersion : String := "rc-lean " ++ rcVersion
 
-example : serverVersion = "rc-lean 0.25.3" := rfl
+example : serverVersion = "rc-lean 0.25.4" := rfl
 
 end Rc.Version

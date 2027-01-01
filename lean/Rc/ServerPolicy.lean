@@ -39,12 +39,12 @@ def requirementForRoute (m : Http.Method) (r : Http.Route) : AuthRequirement :=
   | .oauthMeta | .oauthProtectedResource | .oauthRegister | .oauthToken
   | .oauthRevoke | .authQrInfo | .notFound => .public
   | .status => .publicMinimal
-  | .authQrApprove | .enrollApprove | .apiTokens | .apiToken _ | .oauthConsentForm
+  | .authQrApprove | .apiTokens | .apiToken _ | .oauthConsentForm
   | .oauthConsentPrepare | .oauthConsentApprove | .oauthConsentCancel
   | .mcpGrant _ | .authStepUpOptions | .authStepUpVerify | .controlClient _
   | .controlAuthOptions | .controlAuthVerify | .controlGrantPrepare | .controlOpen
   | .wsAuthority _ | .wsAuthoritySync _ => .humanSession
-  | .apiTerminal _ | .deviceUpgrade _ => .stepUpSession
+  | .enrollApprove | .apiTerminal _ | .deviceUpgrade _ => .stepUpSession
   | .apiMe => if m = .DELETE || m = .PATCH then .humanSession else .authenticated
   | .apiProcesses _ => if m = .POST then .execute else .authenticated
   | .nodeHeartbeat _ | .nodeConnect _ => .nodePop
@@ -96,6 +96,31 @@ def satisfies (r : AuthRequirement) (p : Option ServerTypes.Principal)
 def gateAllows (req : Http.Request) (p : Option ServerTypes.Principal)
     (stepUp : Option Auth.Session) (now : WallMs) : Bool :=
   satisfies (requirementFor req) p stepUp now
+
+/-- Single-source CSRF Origin check for cookie-authenticated routes (both pure dispatch and live IO). -/
+def originAllowed (p : Option ServerTypes.Principal) (req : Http.Request) (expectedOrigin : String) : Bool :=
+  match p with
+  | some (.session _ _) => match Http.getHeader req "origin" with
+      | none => true
+      | some o => decide (o = expectedOrigin)
+  | _ => true
+
+/-- Exhaustive persistence predicate: skip disk fsyncs on read-only, live, or ephemeral-flow routes. -/
+def persistsState (m : Http.Method) (r : Http.Route) : Bool :=
+  if m = .GET || m = .OPTIONS then false
+  else match r with
+    | .authSetupOptions | .authSetupVerify | .authSignupOptions | .authSignupVerify
+    | .authLoginOptions | .authLoginVerify | .authLogout | .authStepUpOptions | .authStepUpVerify
+    | .controlAuthOptions | .controlAuthVerify | .controlGrantPrepare | .authQrApprove | .enrollApprove
+    | .apiMe | .apiWorkspaces | .apiWorkspace _ | .apiWorkspaceMembers _ | .apiDevices | .apiDevice _
+    | .apiTokens | .apiToken _ | .oauthRegister | .oauthAuthorize | .oauthConsentApprove
+    | .oauthConsentCancel | .oauthToken | .oauthRevoke | .mcpGrant _ | .wsAuthoritySync _ => true
+    | .index | .pageLogin | .appJs | .pageDevices | .pageDevice _ | .pageAccess _ | .pageApi
+    | .pageMcp | .pageAccount | .pageSignup | .tuiFrame | .healthz | .status | .authQrStart
+    | .authQrInfo | .authQrPoll | .enrollStart | .enrollPoll | .controlClient _ | .controlOpen
+    | .apiProcesses _ | .apiEvents | .apiTerminal _ | .deviceUpgrade _ | .nodeHeartbeat _
+    | .nodeConnect _ | .controlPipe _ | .oauthMeta | .oauthProtectedResource
+    | .oauthConsentForm | .oauthConsentPrepare | .wsAuthority _ | .mcp | .notFound => false
 
 /-- 401 for missing auth, 403 for insufficient step-up/execute/human authority. -/
 def denyStatus (r : AuthRequirement) : Nat :=
@@ -227,5 +252,16 @@ theorem pin_class_tuiFrame_api : classForRoute .tuiFrame = .api := rfl
 theorem pin_class_mcp : classForRoute .mcp = .mcp := rfl
 theorem pin_class_nodeConnect : classForRoute (.nodeConnect "dev1") = .node := rfl
 theorem pin_class_healthz_internal : classForRoute .healthz = .internal := rfl
+
+theorem pin_enrollApprove_stepUpSession : requirementFor ⟨.POST, "/api/v1/enroll/approve", [], ""⟩ = .stepUpSession := rfl
+theorem originAllowed_session_mismatch {tok : String} {sess : Auth.Session} {req : Http.Request} {orig o : String}
+    (h : Http.getHeader req "origin" = some o) (hne : o ≠ orig) :
+    originAllowed (some (.session tok sess)) req orig = false := by
+  simp [originAllowed, h, hne]
+theorem originAllowed_apiKey (k : Auth.ApiKey) (req : Http.Request) (orig : String) :
+    originAllowed (some (.apiKey k)) req orig = true := rfl
+theorem persistsState_get_false (r : Http.Route) : persistsState .GET r = false := rfl
+theorem persistsState_qrStart_false : persistsState .POST .authQrStart = false := rfl
+theorem persistsState_enrollStart_false : persistsState .POST .enrollStart = false := rfl
 
 end Rc.ServerPolicy

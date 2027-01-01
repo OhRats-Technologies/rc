@@ -38,9 +38,6 @@ def writeNodeBytes (hub : Hub) (fd : UInt32) (bs : ByteArray) : IO Bool := do
   | some c => c.writeMu.atomically fun _ => RealFFI.socketWrite fd bs
   | none => RealFFI.socketWrite fd bs
 
-def sendWsText (fd : UInt32) (txt : String) : IO Bool :=
-  RealFFI.socketWrite fd (WsRelay.encodeFrame .text txt.toUTF8)
-
 def sendNodeText (hub : Hub) (fd : UInt32) (txt : String) : IO Bool :=
   writeNodeBytes hub fd (WsRelay.encodeFrame .text txt.toUTF8)
 
@@ -138,7 +135,7 @@ def nodeFdActive (hub : Hub) (devId : String) (fd : UInt32) : IO Bool := do
   pure ((← hub.nodeConns.get).any fun c => c.deviceId == devId && c.fd == fd)
 
 def handleNodeConnect (hub : Hub) (devId : String) (fd : UInt32)
-    (onEvent : String → String → IO Unit) : IO Bool := do
+    (onEvent : String → String → IO Unit) (initFrames : List String := []) : IO Bool := do
   let wmu ← Std.Mutex.new ()
   let inserted ← hub.nodeConns.modifyGet fun conns =>
     if conns.any fun c => c.deviceId == devId then (false, conns)
@@ -146,6 +143,7 @@ def handleNodeConnect (hub : Hub) (devId : String) (fd : UInt32)
   if !inserted then
     let _ ← RealFFI.socketWrite fd (WsRelay.encodeFrame .close ByteArray.empty)
     return false
+  for f in initFrames do let _ ← sendNodeText hub fd f
   onEvent "device.online" (Json.stringify (.obj [("deviceId", .str devId)]))
   try nodeLoop hub devId fd ByteArray.empty false finally
     let wasActive ← hub.nodeConns.modifyGet fun xs =>

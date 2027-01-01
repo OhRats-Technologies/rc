@@ -32,7 +32,7 @@ lean_obj_res rc_os_spawn_pty(lean_obj_arg argv, lean_obj_arg cwd, lean_obj_arg e
     if (slot < 0) return rc_none();
     size_t argc = lean_array_size(argv);
     char ** cargv = malloc((argc + 1) * sizeof(char *));
-    if (cargv == NULL) return rc_none();
+    if (cargv == NULL) { rc_slot_release_reserved(slot); return rc_none(); }
     for (size_t i = 0; i < argc; i++)
         cargv[i] = (char *)lean_string_cstr(lean_array_uget_borrowed(argv, i));
     cargv[argc] = NULL;

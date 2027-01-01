@@ -28,6 +28,7 @@ def qrLoginTtlMs : Nat := 300000
 
 /-- Enrollment ticket lifetime (deployment-edge bound, milliseconds). -/
 def enrollTtlMs : Nat := 600000
+def maxPendingFlows : Nat := 256
 
 def requestBaseUrl (req : Http.Request) (fallback : String) : String :=
   Flows.resolveConfiguredOrigin fallback (Http.getHeader req "host") (Http.getHeader req "x-forwarded-proto")
@@ -92,7 +93,7 @@ def handleQrStart (fl : Flows.FlowState) (now : WallMs) (poolIn : List String)
   let label := (Json.getStr j "label").getD "CLI sign-in"
   let controlKeyId := (Json.getStr j "controlClientId").getD ""
   let controlPubkey := ((Json.getStr j "controlPubkey").bind ServerWeb.hexDecode).getD ByteArray.empty
-  let fl' := Flows.startLoginCode fl now ⟨qrLoginTtlMs⟩ code (Auth.hashToken pollSecret)
+  let fl' := Flows.startLoginCode fl now ⟨qrLoginTtlMs⟩ maxPendingFlows code (Auth.hashToken pollSecret)
     label controlKeyId controlPubkey
   let url := baseUrl ++ "/#approve=" ++ code
   let svg := Flows.renderQrSvg url
@@ -148,15 +149,15 @@ def handleEnrollStart (fl : Flows.FlowState) (now : WallMs) (poolIn : List Strin
       let plat := (Json.getStr j "platform").getD "Linux / amd64"
       let pk := (Json.getStr j "pubkey" >>= ServerWeb.hexDecode).getD ByteArray.empty
       let (code, _) := ServerTypes.drawFresh (ServerTypes.dedupStrings poolIn)
-      match Flows.startEnroll fl now ⟨enrollTtlMs⟩ code name plat pk with
+      match Flows.startEnroll fl now ⟨enrollTtlMs⟩ maxPendingFlows code name plat pk with
       | .error e => (fl, errJson 400 e)
       | .ok fl' =>
           let url := baseUrl ++ "/#enroll=" ++ code
           let body := Json.stringify (.obj [("code", .str code), ("url", .str url)])
           (fl', Http.jsonResponse 200 body)
 
-def handleEnrollApprove (dom : Domain.DomainState) (fl : Flows.FlowState) (now : WallMs)
-    (pool : List String) (uid : String) (req : Http.Request) :
+def handleEnrollApprove {auth : Auth.AuthState} (dom : Domain.DomainState) (fl : Flows.FlowState) (now : WallMs)
+    (pool : List String) (tok : String) (ev : AuthControl.StepUpSession auth now tok) (req : Http.Request) :
     Domain.DomainState × Flows.FlowState × Http.Response :=
   match Json.parse req.body with
   | none => (dom, fl, errJson 400 "bad_json")
@@ -164,7 +165,7 @@ def handleEnrollApprove (dom : Domain.DomainState) (fl : Flows.FlowState) (now :
       let code := (Json.getStr j "code").getD ""
       let wsId := (Json.getStr j "workspaceId").getD ""
       let (freshHex, _) := ServerTypes.drawFresh (ServerTypes.dedupStrings pool)
-      match Flows.approveEnroll dom fl now code uid wsId ("dev-" ++ freshHex) with
+      match Flows.approveEnroll dom fl now code tok wsId ("dev-" ++ freshHex) ev with
       | .error e => (dom, fl, errJson 400 e)
       | .ok (d', fl', dev) =>
           (d', fl', Http.jsonResponse 200 (Json.stringify (.obj [("deviceId", .str dev.id), ("name", .str dev.name)])))

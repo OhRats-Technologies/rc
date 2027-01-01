@@ -102,9 +102,14 @@ def script : String :=
   "if($('openTermBtn'))$('openTermBtn').onclick=async()=>{if(activeWs){try{activeWs.close();}catch(_){}activeWs=null;}const dev=$('openTermBtn').dataset.dev;" ++
   "$('termMount').innerHTML='<div class=\"term-box\"><div class=\"term-head\"><span>Terminal</span><div style=\"display:flex;gap:12px;align-items:center\"><span id=\"termSt\">connecting</span><button class=\"text-action\" id=\"closeTermBtn\" type=\"button\">Close</button></div></div><pre class=\"term-out\" id=\"termOut\" tabindex=\"0\"></pre></div>';" ++
   "let ws=null,ticket='';try{await ensureStepUp();const c=await ensureControlAuthorized();" ++
-  "const prep=await fetch('/api/v1/control/grant/prepare',{method:'POST',body:JSON.stringify({deviceId:dev,keyId:c.id})}).then(r=>r.json());if(!prep.grant||!prep.signaturePayload)throw new Error(errTxt(prep.error));" ++
+  "let prep=await fetch('/api/v1/control/grant/prepare',{method:'POST',body:JSON.stringify({deviceId:dev,keyId:c.id})}).then(r=>r.json());" ++
+  "if(prep.syncRequired&&prep.challenge&&prep.transition){const cr=await navigator.credentials.get({publicKey:{challenge:hexToBytes(prep.challenge),rpId:location.hostname,userVerification:'required'}});if(!cr)throw new Error('Passkey cancelled');" ++
+  "const tr=Object.assign({},prep.transition,{signerCredId:b64u(cr.rawId),sig:u8hex(cr.response.signature),authData:u8hex(cr.response.authenticatorData),clientDataJson:u8hex(cr.response.clientDataJSON)});" ++
+  "const sr=await fetch('/api/v1/workspaces/'+encodeURIComponent(prep.workspaceId)+'/authority/sync',{method:'POST',body:JSON.stringify({transitions:[tr]})});if(!sr.ok)throw new Error(errTxt((await sr.json().catch(()=>({}))).error));" ++
+  "prep=await fetch('/api/v1/control/grant/prepare',{method:'POST',body:JSON.stringify({deviceId:dev,keyId:c.id})}).then(r=>r.json());}" ++
+  "if(!prep.grant||!prep.signaturePayload)throw new Error(errTxt(prep.error));" ++
   "const sig=await signHex(prep.signaturePayload);const open=await fetch('/api/v1/control/open',{method:'POST',body:JSON.stringify({deviceId:dev,keyId:c.id,grant:prep.grant,signature:sig})}).then(r=>r.json());" ++
-  "if(!open.ticket)throw new Error(errTxt(open.error));ticket=open.ticket;}catch(e){if($('termSt'))$('termSt').textContent='authorization failed';return;}" ++
+  "if(!open.ticket)throw new Error(errTxt(open.error));ticket=open.ticket;}catch(e){if($('termSt'))$('termSt').textContent='authorization failed: '+(e.message||'');return;}" ++
   "ws=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/api/v1/terminal/'+encodeURIComponent(dev)+'?ticket='+encodeURIComponent(ticket));activeWs=ws;" ++
   "const out=$('termOut');const sendSz=()=>{if(ws.readyState===1)ws.send(JSON.stringify({type:'resize',cols:Math.max(40,Math.floor(out.clientWidth/8)),rows:Math.max(12,Math.floor(out.clientHeight/18))}));};" ++
   "const ro=typeof ResizeObserver!=='undefined'?new ResizeObserver(sendSz):null;if(ro)ro.observe(out);window.addEventListener('resize',sendSz);" ++
@@ -112,7 +117,13 @@ def script : String :=
   "$('closeTermBtn').onclick=()=>{cleanTerm();ws.close();activeWs=null;$('termMount').innerHTML='';};" ++
   "ws.onopen=()=>{$('termSt').textContent='connected';out.focus();sendSz();};" ++
   "ws.onclose=()=>{cleanTerm();if($('termSt'))$('termSt').textContent='disconnected';if(activeWs===ws)activeWs=null;};" ++
-  "ws.onmessage=e=>{const s=String(e.data).replace(/\\x1b\\][^\\x07]*\\x07/g,'').replace(/\\x1b\\[[0-9;?]*[a-zA-Z]/g,'').replace(/\\x1b\\([A-Z0-9]/g,'');out.textContent+=s;if(out.textContent.length>200000)out.textContent=out.textContent.slice(-100000);out.scrollTop=out.scrollHeight;};" ++
+  "let tLines=[''],tCol=0;const termFeed=raw=>{const s=String(raw).replace(/\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)/g,'').replace(/\\x1b\\([A-Z0-9]/g,'');" ++
+  "for(let i=0;i<s.length;i++){const ch=s[i];if(ch==='\\x1b'&&s[i+1]==='['){let j=i+2;while(j<s.length&&!/[@-~]/.test(s[j]))j++;const seq=s.slice(i+2,j),cmd=s[j]||'';i=j;" ++
+  "if(cmd==='J'&&(seq==='2'||seq==='3')){tLines=[''];tCol=0;}else if(cmd==='K'){tLines[tLines.length-1]=tLines[tLines.length-1].slice(0,tCol);}else if(cmd==='H'&&(!seq||seq==='1;1')){tCol=0;}continue;}" ++
+  "if(ch==='\\r'){tCol=0;continue;}if(ch==='\\n'){tLines.push('');tCol=0;if(tLines.length>2000)tLines=tLines.slice(-1000);continue;}" ++
+  "if(ch==='\\x08'){if(tCol>0)tCol--;continue;}if(ch<' '&&ch!=='\\t')continue;" ++
+  "const ln=tLines[tLines.length-1];tLines[tLines.length-1]=ln.slice(0,tCol)+ch+ln.slice(tCol+1);tCol++;}out.textContent=tLines.join('\\n');out.scrollTop=out.scrollHeight;};" ++
+  "ws.onmessage=e=>termFeed(e.data);" ++
   "out.onpaste=e=>{if(ws.readyState!==1)return;const t=(e.clipboardData||window.clipboardData)?.getData('text');if(t){e.preventDefault();ws.send(JSON.stringify({type:'input',data:t}));}};" ++
   "out.onkeydown=e=>{if(ws.readyState!==1)return;const d=mapKey(e);if(d){e.preventDefault();ws.send(JSON.stringify({type:'input',data:d}));}};};" ++
   -- Live SSE presence reload (guarded against active terminal / revealed key) + hash approval flows

@@ -2,6 +2,23 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.25.4] - 2027-01-01
+
+### Security & Proven Policy
+- Consolidated CSRF `Origin` checks into `Rc.ServerPolicy.originAllowed` (proved) and enforced it on all cookie-authenticated live routes (`/api/v1/events`, `/api/v1/terminal/:id`, `/api/v1/devices/:id/upgrade`, `POST /api/v1/processes/:id`).
+- Enforced `POST`-only on `/api/v1/devices/:id/upgrade` (`405` on `GET`).
+- Upgraded `/api/v1/enroll/approve` to `.stepUpSession` in `Rc.ServerPolicy` and required a proof-carrying `AuthControl.StepUpSession` witness in `Rc.Flows.approveEnroll`.
+- Bounded ephemeral `loginCodes` and `enrollTickets` in `Rc.Flows` (proved `startLoginCode_len_le`, `startEnroll_len_le`) and added exhaustive `Rc.ServerPolicy.persistsState` so public ephemeral flow routes do not stall the global mutex on disk fsyncs.
+
+### Concurrency & Safety
+- Fixed PTY master FD leak in `Rc.NodePty.closePty` (`RealFFI.fdClose`).
+- Removed unlocked `LiveBridge.sendWsText`; all server-to-Node frames (`lock.sync`, RPCs, terminal frames) now serialize through per-connection `NodeConn.writeMu`.
+- Protected all `rc_slots` accesses with `rc_slot_mu` in `rc_spawn.c` and released reserved slots on `cargv` OOM in `rc_pty.c`.
+
+### Usability
+- `Rc.ServerControl.handleControlGrantPrepare` now bootstraps gen-0 workspace RC Lock chains on fresh workspaces (`ensureWorkspaceChain`, proved non-overwriting) and returns a passkey-signed authority sync challenge when an existing chain lacks a newly enrolled device or newly authorized browser control key, handled transparently in `/app.js`.
+- Upgraded browser terminal output rendering to a VT/CR/BS line-buffer renderer (`termFeed`) supporting carriage-return overwrites, backspace, screen clear, and erase-to-EOL.
+
 ## [0.25.3] - 2027-01-01
 
 ### Security

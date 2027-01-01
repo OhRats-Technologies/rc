@@ -86,12 +86,7 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
     | _ => none
   let requirement := ServerPolicy.requirementFor req
   let origin := ServerFlows.requestBaseUrl req oauthPol.issuer
-  let originBad : Bool := match pr with
-    | some (.session _ _) => match Http.getHeader req "origin" with
-        | none => false
-        | some o => decide (o ≠ origin)
-    | _ => false
-  if originBad then
+  if !ServerPolicy.originAllowed pr req origin then
     (st, errJson 403 "bad_origin")
   else if !ServerPolicy.satisfies requirement pr stepUpSess now then
     (st, errJson (ServerPolicy.denyStatus requirement) (denyMsg requirement))
@@ -160,7 +155,7 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
     | .controlGrantPrepare =>
         match AuthControl.mkStepUpSession st.auth now tok with
         | none => (st, errJson 403 "step_up_required")
-        | some ev => (st, ServerControl.handleControlGrantPrepare st authPol now req tok ev)
+        | some ev => ServerControl.handleControlGrantPrepare st authPol now origin req tok ev
     | .controlOpen =>
         match AuthControl.mkStepUpSession st.auth now tok with
         | none => (st, errJson 403 "step_up_required")
@@ -183,8 +178,11 @@ def dispatch (st : FullState) (authPol : Auth.AuthPolicy) (oauthPol : OAuthMcp.O
         let (fl', r) := ServerFlows.handleEnrollStart st.flows now pool origin req
         ({ st with flows := fl' }, r)
     | .enrollApprove =>
-        let (d', fl', r) := ServerFlows.handleEnrollApprove st.domain st.flows now pool (uidOpt.getD "") req
-        ({ st with domain := d', flows := fl' }, r)
+        match AuthControl.mkStepUpSession st.auth now tok with
+        | none => (st, errJson 403 "step_up_required")
+        | some ev =>
+            let (d', fl', r) := ServerFlows.handleEnrollApprove st.domain st.flows now pool tok ev req
+            ({ st with domain := d', flows := fl' }, r)
     | .enrollPoll => (st, ServerFlows.handleEnrollPoll st.flows now req serverPubkeyHex)
     | .apiMe =>
         match pr with
@@ -271,13 +269,13 @@ theorem unauthenticated_tui_401 (st : FullState) (ap : Auth.AuthPolicy) (op : OA
     (dispatch st ap op now pool fc ⟨.GET, "/api/v1/tui", [], ""⟩ c r).2.status = 401 := by
   have hpr : ServerTypes.resolvePrincipal ap st.auth now (⟨.GET, "/api/v1/tui", [], ""⟩ : Http.Request) = none :=
     ServerTypes.resolvePrincipal_none_of_no_auth rfl rfl rfl rfl rfl
-  simp [dispatch, hpr, ServerPolicy.pin_tuiFrame_authenticated, ServerPolicy.satisfies_authenticated_none, ServerPolicy.denyStatus_authenticated_401, errJson, ServerWeb.errJson, Http.jsonResponse, Http.mkResponse]
+  simp [dispatch, hpr, ServerPolicy.originAllowed, ServerPolicy.pin_tuiFrame_authenticated, ServerPolicy.satisfies_authenticated_none, ServerPolicy.denyStatus_authenticated_401, errJson, ServerWeb.errJson, Http.jsonResponse, Http.mkResponse]
 
 theorem unauthenticated_me_401 (st : FullState) (ap : Auth.AuthPolicy) (op : OAuthMcp.OAuthPolicy)
     (now : WallMs) (pool : List String) (fc : ByteArray) (c r : Nat) :
     (dispatch st ap op now pool fc ⟨.GET, "/api/v1/me", [], ""⟩ c r).2.status = 401 := by
   have hpr : ServerTypes.resolvePrincipal ap st.auth now (⟨.GET, "/api/v1/me", [], ""⟩ : Http.Request) = none :=
     ServerTypes.resolvePrincipal_none_of_no_auth rfl rfl rfl rfl rfl
-  simp [dispatch, hpr, ServerPolicy.pin_apiMe_GET_authenticated, ServerPolicy.satisfies_authenticated_none, ServerPolicy.denyStatus_authenticated_401, errJson, ServerWeb.errJson, Http.jsonResponse, Http.mkResponse]
+  simp [dispatch, hpr, ServerPolicy.originAllowed, ServerPolicy.pin_apiMe_GET_authenticated, ServerPolicy.satisfies_authenticated_none, ServerPolicy.denyStatus_authenticated_401, errJson, ServerWeb.errJson, Http.jsonResponse, Http.mkResponse]
 
 end Rc.ServerRoutes

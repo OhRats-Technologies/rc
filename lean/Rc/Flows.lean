@@ -52,11 +52,12 @@ deriving DecidableEq
 
 def FlowState.empty : FlowState := ⟨[], []⟩
 
-def startLoginCode (st : FlowState) (now : WallMs) (ttl : MonoMs) (code : String)
+def startLoginCode (st : FlowState) (now : WallMs) (ttl : MonoMs) (maxPending : Nat) (code : String)
     (pollHash : ByteArray) (label controlKeyId : String) (controlPubkey : ByteArray) : FlowState :=
   let active := st.loginCodes.filter fun c =>
     decide (now.ms < c.expiresAt.ms) && decide (c.status ≠ .consumed)
-  { st with loginCodes := ⟨code, pollHash, label, controlKeyId, controlPubkey, ⟨now.ms + ttl.ms⟩, .pending⟩ :: active }
+  let item : LoginCode := ⟨code, pollHash, label, controlKeyId, controlPubkey, ⟨now.ms + ttl.ms⟩, .pending⟩
+  { st with loginCodes := (item :: active).take maxPending }
 
 def approveLoginCode (pol : Auth.AuthPolicy) (auth : Auth.AuthState) (fl : FlowState)
     (now : WallMs) (code sessionTok approverTok : String)
@@ -103,22 +104,24 @@ def pollLoginCode (fl : FlowState) (now : WallMs) (code pollSecret : String) :
           (fl', .approved uid tok)
       | .consumed => (fl, .expired)
 
-def startEnroll (fl : FlowState) (now : WallMs) (ttl : MonoMs)
+def startEnroll (fl : FlowState) (now : WallMs) (ttl : MonoMs) (maxPending : Nat)
     (code name platform : String) (pubkey : ByteArray) : Except String FlowState :=
   if name.isEmpty || pubkey.size ≠ 32 then .error "invalid_enrollment"
   else
     let active := fl.enrollTickets.filter fun t => decide (now.ms < t.expiresAt.ms)
     let tk : EnrollTicket := ⟨code, name, platform, pubkey, ⟨now.ms + ttl.ms⟩, .pending⟩
-    .ok { fl with enrollTickets := tk :: active }
+    .ok { fl with enrollTickets := (tk :: active).take maxPending }
 
-def approveEnroll (dom : Domain.DomainState) (fl : FlowState) (now : WallMs)
-    (code actor wsId newDevId : String) : Except String (Domain.DomainState × FlowState × Domain.Device) :=
+def approveEnroll {auth : Auth.AuthState} (dom : Domain.DomainState) (fl : FlowState) (now : WallMs)
+    (code approverTok wsId newDevId : String) (ev : AuthControl.StepUpSession auth now approverTok) :
+    Except String (Domain.DomainState × FlowState × Domain.Device) :=
   match fl.enrollTickets.find? fun t => decide (t.code = code) with
   | none => .error "unknown_code"
   | some tk =>
       if tk.expiresAt.ms ≤ now.ms then .error "code_expired"
       else match tk.status with
       | .pending =>
+          let actor := ev.toHuman.sess.userId
           let dev : Domain.Device := ⟨newDevId, wsId, tk.name, tk.platform, tk.pubkeyEd25519, 0, ""⟩
           match Domain.enrollDevice dom actor dev with
           | .error e => .error e
@@ -208,5 +211,19 @@ theorem consumed_login_never_reused {fl : FlowState} {now : WallMs} {code secret
     (hcons : lc.status = .consumed) (hsecret : Auth.hashToken secret = lc.pollHash) :
     (pollLoginCode fl now code secret).2 = .expired := by
   simp [pollLoginCode, hfind, hcons, hsecret]
+
+theorem startLoginCode_len_le (st : FlowState) (now : WallMs) (ttl : MonoMs) (cap : Nat)
+    (code : String) (ph : ByteArray) (lbl ckid : String) (cpk : ByteArray) :
+    (startLoginCode st now ttl cap code ph lbl ckid cpk).loginCodes.length ≤ cap := by
+  simp [startLoginCode]; omega
+
+theorem startEnroll_len_le {fl fl' : FlowState} {now : WallMs} {ttl : MonoMs} {cap : Nat}
+    {code name plat : String} {pk : ByteArray}
+    (h : startEnroll fl now ttl cap code name plat pk = .ok fl') :
+    fl'.enrollTickets.length ≤ cap := by
+  unfold startEnroll at h
+  split at h
+  · simp at h
+  · cases h; simp; omega
 
 end Rc.Flows

@@ -173,7 +173,7 @@ def deviceToolInner (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (now : W
               pure (toolErr id "path is required")
             else
               match ServerControl.lockSyncFrame st identSeed dev.workspaceId with
-              | some syncText => let _ ← LiveBridge.sendWsText node.nodeFd syncText; pure ()
+              | some syncText => let _ ← LiveBridge.sendNodeText hub node.nodeFd syncText; pure ()
               | none => pure ()
               let frame := Json.Value.obj (("type", .str frameType) :: extra ++ base)
               relayToNode hub node id frame timeoutMs

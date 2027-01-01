@@ -23,6 +23,8 @@ structure ActivePty where
 def closePty (p : ActivePty) : IO Unit := do
   let _ ← RealFFI.killGroup p.pid 9
   let _ ← RealFFI.processTryWait p.pid
+  let _ ← RealFFI.fdClose p.fd
+  pure ()
 
 def spawnShellPty (ownerUser : String) : IO (Option ActivePty) := do
   let shell := (← IO.getEnv "SHELL").getD "/bin/sh"

@@ -26,6 +26,19 @@ namespace Rc.ServerControl
 
 def errJson := ServerWeb.errJson
 
+def hostOfOrigin (orig : String) : String :=
+  let rest := match orig.splitOn "://" with | _ :: parts => String.intercalate "://" parts | _ => orig
+  let auth := String.ofList (rest.toList.takeWhile fun c => c ≠ '/' && c ≠ '?' && c ≠ '#')
+  if auth.startsWith "[" then (auth.splitOn "]").headD "" ++ "]"
+  else String.ofList (auth.toList.takeWhile fun c => c ≠ ':')
+
+def wsDevices (st : ServerTypes.FullState) (wsId : String) : List String :=
+  (st.domain.devices.filter fun d => decide (d.workspaceId = wsId)).map Domain.Device.id
+
+def memberCreds (st : ServerTypes.FullState) (u : String) : List (String × ByteArray) :=
+  (st.auth.creds.filter fun c => decide (c.userId = u)).map (fun c => (c.credId, c.pubkey)) ++
+  (st.auth.controlKeys.filter fun c => decide (c.userId = u)).map (fun c => (c.keyId, c.pubkey))
+
 def headSnapOf (st : ServerTypes.FullState) (wsId : String) : Option Lock.Snapshot :=
   match ServerTypes.findChain st wsId with
   | none => none
@@ -33,28 +46,71 @@ def headSnapOf (st : ServerTypes.FullState) (wsId : String) : Option Lock.Snapsh
     | .locked vs _ _ _ => some vs.val
     | _ => none
 
+/-- Bootstrap a gen-0 workspace RC Lock chain when none exists yet (TOFU-once; never
+overwrites an existing chain). Keeps browser terminal setup working on fresh workspaces. -/
+def ensureWorkspaceChain (st : ServerTypes.FullState) (wsId origin : String) : ServerTypes.FullState :=
+  match ServerTypes.findChain st wsId with
+  | some _ => st
+  | none =>
+      match Domain.findWorkspace st.domain wsId with
+      | none => st
+      | some ws =>
+          let snap := LockWire.buildSnapshot ws.id ws.members (memberCreds st) [] (wsDevices st ws.id)
+          if (Lock.mkValidSnapshot snap).isSome && !origin.isEmpty then
+            let ch : LockChain.WorkspaceChain := ⟨ws.id, snap, origin, hostOfOrigin origin, []⟩
+            { st with chains := ch :: st.chains }
+          else st
+
+theorem ensureWorkspaceChain_preserves_existing (st : ServerTypes.FullState) (wsId origin : String)
+    (ch : LockChain.WorkspaceChain) (h : ServerTypes.findChain st wsId = some ch) :
+    ensureWorkspaceChain st wsId origin = st := by
+  simp [ensureWorkspaceChain, h]
+
 def handleControlGrantPrepare (st : ServerTypes.FullState) (authPol : Auth.AuthPolicy) (now : WallMs)
-    (req : Http.Request) (tok : String)
-    (ev : AuthControl.StepUpSession st.auth now tok) : Http.Response :=
+    (origin : String) (req : Http.Request) (tok : String)
+    (ev : AuthControl.StepUpSession st.auth now tok) : ServerTypes.FullState × Http.Response :=
   let j := (Json.parse req.body).getD (.obj [])
   let deviceId := (Json.getStr j "deviceId").getD ""
   let keyId := (Json.getStr j "keyId").getD ""
   let uid := ev.toHuman.sess.userId
   match Domain.findDevice st.domain deviceId, AuthControl.findActiveControlKey st.auth now uid keyId with
   | some dev, some ck =>
-      match headSnapOf st dev.workspaceId with
-      | some snap =>
-          let grant : Permit.ControlGrant :=
-            ⟨1, keyId, uid, keyId, ck.pubkey, Cap.mcpTerminal, now, some ⟨now.ms + authPol.stepUpTtl.ms⟩⟩
-          let capOk := (Permit.memberCap snap uid).any fun mc => Cap.leB Cap.mcpTerminal (Cap.meet mc grant.cap)
-          if decide (deviceId ∈ snap.devices) && Permit.memberHasControlKey snap uid ck.pubkey && capOk then
-            Http.jsonResponse 200 (Json.stringify (.obj [
-              ("grant", GrantWire.encControlGrant grant),
-              ("signaturePayload", .str (hexEncode (Permit.controlChallenge grant))),
-              ("expiresAt", .num ((now.ms + authPol.stepUpTtl.ms : Nat) : Int))]))
-          else errJson 403 "control_grant_not_authorized"
-      | none => errJson 403 "lock_not_available"
-  | _, _ => errJson 403 "control_grant_not_authorized"
+      let st' := ensureWorkspaceChain st dev.workspaceId origin
+      match ServerTypes.findChain st' dev.workspaceId with
+      | some ch =>
+          match LockChain.chainHead ch with
+          | .locked vs _ _ gen =>
+              let snap := vs.val
+              let grant : Permit.ControlGrant :=
+                ⟨1, keyId, uid, keyId, ck.pubkey, Cap.mcpTerminal, now, some ⟨now.ms + authPol.stepUpTtl.ms⟩⟩
+              let capOk := (Permit.memberCap snap uid).any fun mc => Cap.leB Cap.mcpTerminal (Cap.meet mc grant.cap)
+              if decide (deviceId ∈ snap.devices) && Permit.memberHasControlKey snap uid ck.pubkey && capOk then
+                (st', Http.jsonResponse 200 (Json.stringify (.obj [
+                  ("grant", GrantWire.encControlGrant grant),
+                  ("signaturePayload", .str (hexEncode (Permit.controlChallenge grant))),
+                  ("expiresAt", .num ((now.ms + authPol.stepUpTtl.ms : Nat) : Int))])))
+              else
+                match Domain.findWorkspace st'.domain dev.workspaceId with
+                | some ws =>
+                    if Domain.isOwnerIn ws uid && Lock.isOwner snap uid then
+                      let nextSnap := LockWire.buildSnapshot ws.id ws.members (memberCreds st') snap.mcpHashes (wsDevices st' ws.id)
+                      if (Lock.mkValidSnapshot nextSnap).isSome then
+                        let prevH := Lock.hash snap
+                        let chal := Lock.transitionChallenge gen prevH (Lock.hash nextSnap)
+                        (st', Http.jsonResponse 200 (Json.stringify (.obj [
+                          ("syncRequired", .bool true),
+                          ("workspaceId", .str ws.id),
+                          ("challenge", .str (hexEncode chal)),
+                          ("transition", .obj [
+                            ("next", LockWire.encSnapshot nextSnap),
+                            ("prevHash", .str (hexEncode prevH)),
+                            ("signerUser", .str uid)])])))
+                      else (st', errJson 403 "control_grant_not_authorized")
+                    else (st', errJson 403 "control_grant_not_authorized")
+                | none => (st', errJson 403 "control_grant_not_authorized")
+          | _ => (st', errJson 403 "lock_not_available")
+      | none => (st', errJson 403 "lock_not_available")
+  | _, _ => (st, errJson 403 "control_grant_not_authorized")
 
 def handleControlOpen (st : ServerTypes.FullState) (now : WallMs) (clk : Permit.ClockPolicy)
     (req : Http.Request) (tok : String)

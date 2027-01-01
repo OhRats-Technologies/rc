@@ -89,3 +89,10 @@ cryptographic specification axioms. Zero placeholder axioms.
 #print axioms Rc.Form.urlDecode_pct2B_plus
 #print axioms Rc.Permit.mcp_control_key_in_snapshot
 #print axioms Rc.OAuthMcp.exchange_failed_consumes_code
+#print axioms Rc.Flows.startLoginCode_len_le
+#print axioms Rc.Flows.startEnroll_len_le
+#print axioms Rc.ServerPolicy.pin_enrollApprove_stepUpSession
+#print axioms Rc.ServerPolicy.originAllowed_session_mismatch
+#print axioms Rc.ServerPolicy.persistsState_qrStart_false
+#print axioms Rc.ServerPolicy.persistsState_enrollStart_false
+#print axioms Rc.ServerControl.ensureWorkspaceChain_preserves_existing

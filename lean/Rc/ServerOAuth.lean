@@ -6,6 +6,7 @@ import Rc.LockWire
 import Rc.LockChain
 import Rc.AuthControl
 import Rc.ServerTypes
+import Rc.ServerControl
 import Rc.WebPages
 /-! # Rc.ServerOAuth: OAuth 2.1/MCP pure HTTP handlers. `pool` = independent CSPRNG hex draws; every secret/id pops a DISTINCT element via `drawFresh (dedupStrings pool)`. -/
 namespace Rc.ServerOAuth
@@ -16,15 +17,11 @@ private def isForm (req : Http.Request) : Bool := decide ((((Http.getHeader req 
 private def htmlEsc (s : String) : String :=
   let esc (c : Char) : String := match c with | '&' => "&amp;" | '<' => "&lt;" | '>' => "&gt;" | '"' => "&quot;" | '\'' => "&#39;" | _ => String.ofList [c]
   String.intercalate "" (s.toList.map esc)
-private def hostOfIssuer (iss : String) : String :=
-  let rest := match iss.splitOn "://" with | _ :: parts => String.intercalate "://" parts | _ => iss
-  let auth := String.ofList (rest.toList.takeWhile fun c => c ≠ '/' && c ≠ '?' && c ≠ '#')
-  if auth.startsWith "[" then (auth.splitOn "]").headD "" ++ "]" else String.ofList (auth.toList.takeWhile fun c => c ≠ ':')
+private def hostOfIssuer := ServerControl.hostOfOrigin
 private def sessUid : Option Principal → Option String | some (.session _ s) => some s.userId | _ => none
 private def ownedWs (st : FullState) (uid : String) : List Domain.Workspace := st.domain.workspaces.filter fun w => Domain.isOwnerIn w uid
-private def wsDevices (st : FullState) (wsId : String) : List String := (st.domain.devices.filter fun d => decide (d.workspaceId = wsId)).map Domain.Device.id
-private def memberCreds (st : FullState) (u : String) : List (String × ByteArray) :=
-  (st.auth.creds.filter fun c => decide (c.userId = u)).map (fun c => (c.credId, c.pubkey)) ++ (st.auth.controlKeys.filter fun c => decide (c.userId = u)).map (fun c => (c.keyId, c.pubkey))
+private def wsDevices := ServerControl.wsDevices
+private def memberCreds := ServerControl.memberCreds
 private def headSnap (ch : LockChain.WorkspaceChain) : Lock.Snapshot := match LockChain.chainHead ch with | .locked vs _ _ _ => vs.val | _ => ch.initial
 /-- Next snapshot adding `grant` hash to `ws`; existing chain also yields (gen, prevHash), bootstrap (0, ∅) unused. -/
 def buildGrantTransition (st : FullState) (grant : Permit.McpGrant) (ws : Domain.Workspace) : Option (Lock.Snapshot × Nat × ByteArray) :=

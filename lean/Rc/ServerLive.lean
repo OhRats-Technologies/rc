@@ -92,12 +92,12 @@ def writeRespClose (fd : UInt32) (resp : Http.Response) : IO Unit := do
   pure ()
 
 def handleTerminal (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (ident : ServerIdentity)
-    (now : WallMs) (skewMs : Nat) (authPol : Auth.AuthPolicy) (req : Http.Request)
+    (now : WallMs) (skewMs : Nat) (authPol : Auth.AuthPolicy) (origin : String) (req : Http.Request)
     (devId : String) (fd : UInt32) : IO Unit := do
   let clk : Permit.ClockPolicy := ⟨⟨skewMs⟩⟩
-  match ServerTypes.resolvePrincipal authPol st.auth now req with
-  | none => writeRespClose fd (ServerRoutes.errJson 401 "unauthorized")
-  | some (.apiKey _) => writeRespClose fd (ServerRoutes.errJson 401 "unauthorized")
+  let pr := ServerTypes.resolvePrincipal authPol st.auth now req
+  if !ServerPolicy.originAllowed pr req origin then writeRespClose fd (ServerRoutes.errJson 403 "bad_origin")
+  else match pr with
   | some (.session tok sess) =>
       match AuthControl.mkStepUpSession st.auth now tok with
       | none => writeRespClose fd (ServerRoutes.errJson 403 "step_up_required")
@@ -128,15 +128,16 @@ def handleTerminal (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (ident : 
                                 | none => [grantFrame, "{\"type\":\"term.open\"}"]
                               LiveBridge.handleTerminalWs hub node fd sess.userId syncFrames
                             let _ ← RealFFI.fdClose fd
-                            pure ()
+  | _ => writeRespClose fd (ServerRoutes.errJson 401 "unauthorized")
 
-/-- Web-triggered one-click Node update: step-up gated, server-signed
-`node.upgrade` frame; the Node verifies pin+expiry+nonce, self-upgrades via
-`Rc.Upgrade`, replies, then exits nonzero so the service manager restarts it. -/
+/-- Web-triggered one-click Node update (POST + step-up + Origin gated). -/
 def handleDeviceUpgrade (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (ident : ServerIdentity)
-    (now : WallMs) (authPol : Auth.AuthPolicy) (req : Http.Request)
+    (now : WallMs) (authPol : Auth.AuthPolicy) (origin : String) (req : Http.Request)
     (devId : String) (fd : UInt32) : IO Unit := do
-  match ServerTypes.resolvePrincipal authPol st.auth now req with
+  let pr := ServerTypes.resolvePrincipal authPol st.auth now req
+  if req.method ≠ .POST then writeRespClose fd (ServerRoutes.errJson 405 "method_not_allowed")
+  else if !ServerPolicy.originAllowed pr req origin then writeRespClose fd (ServerRoutes.errJson 403 "bad_origin")
+  else match pr with
   | some (.session tok sess) =>
       match AuthControl.mkStepUpSession st.auth now tok with
       | none => writeRespClose fd (ServerRoutes.errJson 403 "step_up_required")
@@ -200,16 +201,15 @@ def handleNodeConnect (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (ident
         | none => writeRespClose fd (ServerRoutes.errJson 400 "websocket_upgrade_required")
         | some upg =>
             if ← RealFFI.socketWrite fd upg then
-              match ServerControl.lockSyncFrame st ident.seed d.workspaceId with
-              | some f => let _ ← LiveBridge.sendWsText fd f; pure ()
-              | none => pure ()
-            let _accepted ← LiveBridge.handleNodeConnect hub devId fd
-              (fun ev payload => do
-                let cur ← mutex.atomically fun r => r.get
-                let memberUids := match Domain.findWorkspace cur.domain d.workspaceId with
-                  | some ws => ws.members.map Prod.fst
-                  | none => []
-                LiveBridge.broadcastSseTo hub memberUids ev payload)
+              let initFs := match ServerControl.lockSyncFrame st ident.seed d.workspaceId with
+                | some f => [f] | none => []
+              let _ ← LiveBridge.handleNodeConnect hub devId fd
+                (fun ev payload => do
+                  let cur ← mutex.atomically fun r => r.get
+                  let memberUids := match Domain.findWorkspace cur.domain d.workspaceId with
+                    | some ws => ws.members.map Prod.fst
+                    | none => []
+                  LiveBridge.broadcastSseTo hub memberUids ev payload) initFs
             let _ ← RealFFI.fdClose fd
             pure ()
 
@@ -222,10 +222,12 @@ def chunkText (c : Json.Value) : String :=
   else data
 
 def handleApiProcesses (st : ServerTypes.FullState) (hub : LiveBridge.Hub) (ident : ServerIdentity)
-    (now : WallMs) (_skewMs : Nat) (authPol : Auth.AuthPolicy)
+    (now : WallMs) (_skewMs : Nat) (authPol : Auth.AuthPolicy) (origin : String)
     (apiNonceRef : IO.Ref NonceStore.Registry) (req : Http.Request)
     (devId : String) (pool : List String) (fd : UInt32) : IO Unit := do
   let pr := ServerTypes.resolvePrincipal authPol st.auth now req
+  if !ServerPolicy.originAllowed pr req origin then writeRespClose fd (ServerRoutes.errJson 403 "bad_origin")
+  else do
   let apiNonceOk : Bool ← match pr with
     | some (.apiKey k) =>
         match Http.getHeader req "x-rc-timestamp", Http.getHeader req "x-rc-nonce" with

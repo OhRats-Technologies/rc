@@ -46,16 +46,19 @@ void rc_slot_release_reserved(int idx) {
     pthread_mutex_unlock(&rc_slot_mu);
 }
 
-static int rc_slot_find(pid_t pid) {
+static int rc_slot_find_locked(pid_t pid) {
     if (pid <= 0) return -1;
     for (int i = 0; i < RC_MAX_PROCS; i++)
         if (rc_slots[i].pid == pid) return i;
     return -1;
 }
 int rc_slot_free_index(void) {
+    int idx = -1;
+    pthread_mutex_lock(&rc_slot_mu);
     for (int i = 0; i < RC_MAX_PROCS; i++)
-        if (rc_slots[i].pid == 0) return i;
-    return -1;
+        if (rc_slots[i].pid == 0) { idx = i; break; }
+    pthread_mutex_unlock(&rc_slot_mu);
+    return idx;
 }
 void rc_slot_assign(int idx, int pid, int inFd, int outFd, int errFd, int ptyFd) {
     if (idx < 0 || idx >= RC_MAX_PROCS) return;
@@ -68,28 +71,37 @@ void rc_slot_assign(int idx, int pid, int inFd, int outFd, int errFd, int ptyFd)
     pthread_mutex_unlock(&rc_slot_mu);
 }
 int rc_slot_fd_get(int pid, int kind) {
-    int idx = rc_slot_find((pid_t)pid);
-    if (idx < 0) return -1;
-    switch (kind) {
-        case RC_SLOT_STDIN: return rc_slots[idx].stdin_fd;
-        case RC_SLOT_STDOUT: return rc_slots[idx].stdout_fd;
-        case RC_SLOT_STDERR: return rc_slots[idx].stderr_fd;
-        case RC_SLOT_PTY: return rc_slots[idx].pty_master;
-        default: return -1;
+    pthread_mutex_lock(&rc_slot_mu);
+    int idx = rc_slot_find_locked((pid_t)pid);
+    int fd = -1;
+    if (idx >= 0) {
+        switch (kind) {
+            case RC_SLOT_STDIN: fd = rc_slots[idx].stdin_fd; break;
+            case RC_SLOT_STDOUT: fd = rc_slots[idx].stdout_fd; break;
+            case RC_SLOT_STDERR: fd = rc_slots[idx].stderr_fd; break;
+            case RC_SLOT_PTY: fd = rc_slots[idx].pty_master; break;
+            default: break;
+        }
     }
+    pthread_mutex_unlock(&rc_slot_mu);
+    return fd;
 }
 static void rc_mark_reaped(pid_t pid) {
-    int idx = rc_slot_find(pid);
+    pthread_mutex_lock(&rc_slot_mu);
+    int idx = rc_slot_find_locked(pid);
     if (idx >= 0) rc_slots[idx].pid = 0; /* fds stay open for Lean */
+    pthread_mutex_unlock(&rc_slot_mu);
 }
 void rc_forget_fd(int fd) {
     if (fd < 0) return;
+    pthread_mutex_lock(&rc_slot_mu);
     for (int i = 0; i < RC_MAX_PROCS; i++) {
         if (rc_slots[i].stdin_fd == fd) rc_slots[i].stdin_fd = -1;
         if (rc_slots[i].stdout_fd == fd) rc_slots[i].stdout_fd = -1;
         if (rc_slots[i].stderr_fd == fd) rc_slots[i].stderr_fd = -1;
         if (rc_slots[i].pty_master == fd) rc_slots[i].pty_master = -1;
     }
+    pthread_mutex_unlock(&rc_slot_mu);
 }
 static int rc_pipe(int fds[2]) {
     if (pipe(fds) != 0) return -1;

@@ -9,6 +9,7 @@ import Rc.ServerMcp
 import Rc.ServerPolicy
 import Rc.ServerTypes
 import Rc.ServerLive
+import Rc.ServerFlows
 import Rc.WsRelay
 import Rc.LiveBridge
 import Rc.NonceStore
@@ -123,7 +124,7 @@ def dispatchAndPersist (dataDir : String) (mutex : Std.Mutex ServerTypes.FullSta
     let cur ← ref.get
     let (nxt, r) := ServerRoutes.dispatch cur authPol oauthPol now pool chal req cols rows onIds ident.pubHex turnstileProof
     ref.set nxt
-    if req.method ≠ .GET && req.method ≠ .OPTIONS then
+    if ServerPolicy.persistsState req.method (Http.route req) then
       let ok ← ServerStore.saveState dataDir nxt
       if !ok then IO.eprintln "rc serve: warning: state persist failed"
     pure r
@@ -151,9 +152,13 @@ def handleConn (dataDir : String) (mutex : Std.Mutex ServerTypes.FullState)
           let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 400 "bad_request"))
           let _ ← RealFFI.fdClose fd
       | some req =>
+          let origin := ServerFlows.requestBaseUrl req oauthPol.issuer
           match Http.route req with
           | .apiEvents =>
-              match ServerTypes.resolvePrincipal authPol st.auth now req with
+              let pr := ServerTypes.resolvePrincipal authPol st.auth now req
+              if !ServerPolicy.originAllowed pr req origin then
+                writeRespClose fd (ServerRoutes.errJson 403 "bad_origin")
+              else match pr with
               | some (.session tok sess) =>
                   let validate : IO Bool := do
                     let cur ← mutex.atomically fun r => r.get
@@ -163,29 +168,23 @@ def handleConn (dataDir : String) (mutex : Std.Mutex ServerTypes.FullState)
                     | none => pure false
                   LiveBridge.serveSse hub sess.userId fd validate
                   let _ ← RealFFI.fdClose fd
-              | _ =>
-                  let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 401 "unauthorized"))
-                  let _ ← RealFFI.fdClose fd
+              | _ => writeRespClose fd (ServerRoutes.errJson 401 "unauthorized")
           | .apiTerminal devId =>
-              handleTerminal st hub ident now clockSkewMs authPol req devId fd
+              handleTerminal st hub ident now clockSkewMs authPol origin req devId fd
           | .deviceUpgrade devId =>
-              handleDeviceUpgrade st hub ident now authPol req devId fd
+              handleDeviceUpgrade st hub ident now authPol origin req devId fd
           | .nodeHeartbeat devId =>
               let resp ← handleHeartbeat st ident now clockSkewMs nodeNonceRef devId req
-              let _ ← RealFFI.socketWrite fd (Http.serialize resp)
-              let _ ← RealFFI.fdClose fd
+              writeRespClose fd resp
           | .nodeConnect devId =>
               handleNodeConnect st hub ident mutex now clockSkewMs nodeNonceRef authPol req devId fd
-          | .controlPipe _ =>
-              let _ ← RealFFI.socketWrite fd (Http.serialize (ServerRoutes.errJson 404 "not_found"))
-              let _ ← RealFFI.fdClose fd
+          | .controlPipe _ => writeRespClose fd (ServerRoutes.errJson 404 "not_found")
           | .mcp =>
               let resp ← ServerMcp.handleLiveMcp st hub oauthPol now pool clockSkewMs ident.seed req
-              let _ ← RealFFI.socketWrite fd (Http.serialize resp)
-              let _ ← RealFFI.fdClose fd
+              writeRespClose fd resp
           | .apiProcesses devId =>
               if req.method = .POST then
-                handleApiProcesses st hub ident now clockSkewMs authPol apiNonceRef req devId pool fd
+                handleApiProcesses st hub ident now clockSkewMs authPol origin apiNonceRef req devId pool fd
               else
                 dispatchAndPersist dataDir mutex hub apiNonceRef authPol oauthPol now pool chal req cols rows ident fd
           | _ =>
