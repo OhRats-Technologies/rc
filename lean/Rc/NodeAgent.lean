@@ -152,68 +152,68 @@ private def flushTx (tx : NodePty.TxQueue) (h : UInt32) : IO Bool := do
   pure true
 
 partial def bridgeLoop (ctx : NodeFrames.NodeCtx) (tx : NodePty.TxQueue)
-    (h : UInt32) (buf : ByteArray) (lastRxMs : Nat) (pingSentAt : Option Nat) : IO Unit := do
+    (h : UInt32) (buf : ByteArray) (lastRxMs : Nat) (pingSentAt : Option Nat) : IO String := do
   let ptyRef := ctx.2.2.2.1
-  if !(← flushTx tx h) then return
+  if !(← flushTx tx h) then return "tx_flush_failed"
   let (alive, buf) ← drainFrames ctx tx h buf
-  if !alive then return
-  if !(← flushTx tx h) then return
+  if !alive then return "ws_closed_or_oversize"
+  if !(← flushTx tx h) then return "tx_flush_failed"
   if let some p ← ptyRef.get then
     match ← RealFFI.pollFd p.fd 10 with
     | some true =>
         match ← RealFFI.socketRead p.fd 16384 with
         | some bs =>
             if bs.size == 0 then closePty p; ptyRef.set none
-            else if !(← sendMasked h .text bs) then return
+            else if !(← sendMasked h .text bs) then return "pty_tx_failed"
         | none => closePty p; ptyRef.set none
     | _ => pure ()
   let queued := !(← tx.frames.get).isEmpty
   let busy := (← tx.inFlight.get) > 0 || (← ptyRef.get).isSome
   let pollMs : UInt32 := if queued then 0 else if busy then 10 else 250
   match ← RealFFI.tlsPoll h pollMs with
-  | none => return
+  | none => return "tls_poll_error"
   | some false =>
       let now ← FFI.nowMs
       match pingSentAt with
       | some t =>
-          if now - t ≥ 15000 then return
+          if now - t ≥ 15000 then return "ping_timeout"
           else bridgeLoop ctx tx h buf lastRxMs pingSentAt
       | none =>
           if now - lastRxMs ≥ 20000 then
-            if !(← sendMasked h .ping ByteArray.empty) then return
+            if !(← sendMasked h .ping ByteArray.empty) then return "ping_write_failed"
             else bridgeLoop ctx tx h buf lastRxMs (some now)
           else bridgeLoop ctx tx h buf lastRxMs none
   | some true =>
       match ← RealFFI.tlsRead h 32768 with
-      | none => return
+      | none => return "tls_read_error"
       | some bs =>
-          if bs.size == 0 then return
+          if bs.size == 0 then return "tls_eof"
           else
             let now ← FFI.nowMs
             bridgeLoop ctx tx h (buf ++ bs) now none
 
 partial def runLoop (e : Enrollment.Entry) (revokedFlag : IO.Ref Bool)
     (env : LiveMcp.ProcEnv) (lockRef : LockRef) (nonceRef : IO.Ref NonceStore.Registry) : IO Unit := do
-  IO.println s!"rc-node [{e.name}/{e.deviceId}]: connecting to {e.url}"
+  IO.println s!"rc-node [{e.name}/{e.deviceId}] @{← FFI.nowMs}: connecting to {e.url}"
   match ← connectWs e with
   | .error "revoked" =>
-      IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: revoked (410 Gone, signed tombstone); removing uplink"
+      IO.eprintln s!"rc-node [{e.name}/{e.deviceId}] @{← FFI.nowMs}: revoked (410 Gone, signed tombstone); removing uplink"
       revokedFlag.set true
   | .error err =>
-      IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: {err}; retrying in 3s"
+      IO.eprintln s!"rc-node [{e.name}/{e.deviceId}] @{← FFI.nowMs}: {err}; retrying in 3s"
       IO.sleep 3000; runLoop e revokedFlag env lockRef nonceRef
   | .ok (h, leftover) =>
-      IO.println s!"rc-node [{e.name}/{e.deviceId}]: online"
+      let initMs ← FFI.nowMs
+      IO.println s!"rc-node [{e.name}/{e.deviceId}] @{initMs}: online"
       let ptyRef ← IO.mkRef (none : Option ActivePty)
       let ptyGrantRef : NodeFrames.PtyGrantRef ← IO.mkRef none
       let clk : Permit.ClockPolicy := ⟨⟨← clockSkewMs⟩⟩
       let ctx := (e, env, lockRef, ptyRef, ptyGrantRef, clk, nonceRef)
       let tx ← NodePty.TxQueue.init
-      let initMs ← FFI.nowMs
-      try bridgeLoop ctx tx h leftover initMs none finally
+      let reason ← try bridgeLoop ctx tx h leftover initMs none finally
         if let some p ← ptyRef.get then closePty p
         let _ ← RealFFI.tlsClose h
-      IO.eprintln s!"rc-node [{e.name}/{e.deviceId}]: disconnected; reconnecting in 3s"
+      IO.eprintln s!"rc-node [{e.name}/{e.deviceId}] @{← FFI.nowMs}: disconnected ({reason}); reconnecting in 3s"
       IO.sleep 3000; runLoop e revokedFlag env lockRef nonceRef
 
 partial def runAll (es : List Enrollment.Entry) : IO UInt32 := do

@@ -2,6 +2,14 @@
 
 All notable RC changes are recorded here. Published tags are immutable.
 
+## [0.25.6] - 2027-01-01
+
+### Reliability & Node Runtime
+- Auto-restart active OS service (`party.ohrats.rc` on macOS, `rc.service` on Linux) after CLI `rc upgrade` replaces the binary on disk so the running daemon never stays stale on an unlinked old binary.
+- Made persistent TLS sockets in `lean/shim/rc_tls.c` non-blocking after handshake and added `SSL_peek` handling in `rc_tls_poll` so TLS 1.3 post-handshake records (such as `NewSessionTicket`) and partial records never stall `SSL_read` into a spurious `SO_RCVTIMEO` disconnect.
+- Scoped `Rc.LiveMcp.waitForProc` to drain only the awaited process (`drainOneUnlocked`) instead of scanning all tracked processes under `env.mu` every 10ms.
+- Added epoch-ms timestamps and explicit disconnect reasons (`ping_timeout`, `tls_read_error`, `tls_eof`, `tx_flush_failed`, etc.) to `Rc.NodeAgent` logs.
+
 ## [0.25.5] - 2027-01-01
 
 ### Performance & Concurrency

@@ -12,8 +12,8 @@ import Rc.HttpClient
 Checks GitHub Releases for `OhRats-Technologies/rc` over HTTPS (no environment
 override), refuses downgrades and incomparable versions, stages to a random
 sibling path, verifies `SHA256SUMS` SHA-256 and `rc version` self-check, then
-atomically renames over the executable without removing it first or restarting
-background services.
+atomically renames over the executable without removing it first, then restarts
+an active OS service (`party.ohrats.rc` / `rc.service`) if one is running.
 -/
 namespace Rc.Upgrade
 
@@ -165,6 +165,24 @@ def stageAndReplace (asset baseUrl expectedHash latest : String) : IO (Except St
     cleanup
     pure (.error e.toString)
 
+private def restartActiveService : IO Bool := do
+  let os := (← IO.Process.output { cmd := "uname", args := #["-s"] }).stdout.trimAscii.toString
+  if os == "Darwin" then
+    let st ← IO.Process.output { cmd := "launchctl", args := #["list", "party.ohrats.rc"] }
+    if st.exitCode != 0 then return false
+    let home := (← IO.getEnv "HOME").getD "."
+    let plist := home ++ "/Library/LaunchAgents/party.ohrats.rc.plist"
+    let _ ← IO.Process.output { cmd := "launchctl", args := #["unload", plist] }
+    let r ← IO.Process.output { cmd := "launchctl", args := #["load", "-w", plist] }
+    return r.exitCode == 0
+  else if os == "Linux" then
+    let st ← IO.Process.output { cmd := "systemctl", args := #["--user", "is-active", "--quiet", "rc.service"] }
+    if st.exitCode != 0 then return false
+    let r ← IO.Process.output { cmd := "systemctl", args := #["--user", "restart", "rc.service"] }
+    return r.exitCode == 0
+  else
+    return false
+
 def runInstall (latest tag : String) : IO UInt32 := do
   match ← detectAsset with
   | none => do IO.eprintln "rc upgrade: unsupported platform"; pure 1
@@ -180,7 +198,11 @@ def runInstall (latest tag : String) : IO UInt32 := do
               match ← stageAndReplace asset baseUrl expectedHash latest with
               | .error e => do IO.eprintln s!"rc upgrade: {e}"; pure 1
               | .ok () => do
-                  IO.println s!"updated rc: v{currentVersion} -> {tag} (restart rc to run the new version)"
+                  let restarted ← restartActiveService
+                  if restarted then
+                    IO.println s!"updated rc: v{currentVersion} -> {tag} (restarted rc service)"
+                  else
+                    IO.println s!"updated rc: v{currentVersion} -> {tag} (restart rc to run the new version)"
                   pure 0
 
 def runUpgrade (checkOnly : Bool) : IO UInt32 := do

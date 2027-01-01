@@ -168,6 +168,19 @@ private def recordNonce (env : ProcEnv) (procId nonce : String) : IO Unit :=
   env.procsRef.modify fun xs => xs.map fun x =>
     if x.id = procId then { x with frameNonces := nonce :: x.frameNonces } else x
 
+private def drainOneUnlocked (env : ProcEnv) (o : ProcOwner) (deviceId procId : String) : IO Bool := do
+  let ps ← env.procsRef.get
+  let mut done := true
+  let mut out : List LiveProc := []
+  for p in ps do
+    if ownsProc p o deviceId && decide (p.id = procId) then
+      let p' ← drainProc env p
+      done := isTerminal p'
+      out := p' :: out
+    else out := p :: out
+  env.procsRef.set out.reverse
+  pure done
+
 def waitForProc (env : ProcEnv) (o : ProcOwner) (deviceId procId : String)
     (waitMs : Nat) : IO Unit := do
   if waitMs == 0 then pure ()
@@ -177,11 +190,7 @@ def waitForProc (env : ProcEnv) (o : ProcOwner) (deviceId procId : String)
       match fuel with
       | 0 => pure ()
       | f + 1 => do
-          let done ← env.mu.atomically fun _ => do
-            drainAllUnlocked env
-            match ← findOwned env o deviceId procId with
-            | none => pure true
-            | some p => pure (isTerminal p)
+          let done ← env.mu.atomically fun _ => drainOneUnlocked env o deviceId procId
           if done then pure ()
           else do
                 let now ← FFI.nowMs
