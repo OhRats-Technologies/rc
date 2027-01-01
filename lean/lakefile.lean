@@ -39,3 +39,8 @@ extern lowering on both sides of the ABI.
 -/
 lean_exe «rc» where
   root := `Main
+
+/-- Compiled regression bench (O(N²) ByteArray mask loop gate). Not part of
+the default target; build on demand with `lake build rc-bench`. -/
+lean_exe «rc-bench» where
+  root := `Bench.WsRelayBench

@@ -178,7 +178,7 @@ partial def run (env : AppEnv) : IO UInt32 := do
           match ← RealFFI.socketRead 0 16 with
           | some bs =>
               if bs.size == 0 then return 0
-              let b0 := bs.data.getD 0 0
+              let b0 := byteAt bs 0
               let st ← stRef.get
               match st.inputMode with
               | .command buf =>
@@ -221,8 +221,8 @@ partial def run (env : AppEnv) : IO UInt32 := do
                       loop
                     else loop
                   else if b0 == 3 || b0 == 'q'.toNat.toUInt8 then pure 0
-                  else if b0 == 27 && bs.size ≥ 3 && bs.data.getD 1 0 == 91 then
-                    let k := bs.data.getD 2 0
+                  else if b0 == 27 && bs.size ≥ 3 && byteAt bs 1 == 91 then
+                    let k := byteAt bs 2
                     if k == 65 then stRef.set (stepTui st .prevComputer)
                     else if k == 66 then stRef.set (stepTui st .nextComputer)
                     loop

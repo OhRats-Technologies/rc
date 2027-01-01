@@ -77,11 +77,15 @@ static int tls_attach(int fd, const char *host, SSL_CTX **out_ctx, SSL **out_ssl
     *out_ctx = ctx; *out_ssl = ssl;
     return 1;
 }
+/* 1 only if the requested event fired (poll() reports >0 for HUP/ERR regardless,
+ * which spun retry loops forever on dead sockets); HUP=readable for POLLIN. */
 static int wait_fd(int fd, short ev, int ms) {
-    struct pollfd pfd = { fd, ev, 0 };
-    int r;
+    struct pollfd pfd = { fd, ev, 0 }; int r;
     do { pfd.revents = 0; r = poll(&pfd, 1, ms); } while (r < 0 && errno == EINTR);
-    return r;
+    if (r <= 0) return r;
+    if (pfd.revents & (POLLERR | POLLNVAL)) return -1;
+    if ((pfd.revents & ev) || ((ev & POLLIN) && (pfd.revents & POLLHUP))) return 1;
+    return 0;
 }
 static int write_all_stream(int fd, SSL *ssl, const uint8_t *buf, size_t len) {
     size_t sent = 0;
@@ -107,15 +111,13 @@ static int write_all_stream(int fd, SSL *ssl, const uint8_t *buf, size_t len) {
 }
 static lean_obj_res mk_none_io(void) { return lean_io_result_mk_ok(lean_box(0)); }
 static lean_obj_res mk_some_bool_io(int b) {
-    lean_object *some = lean_alloc_ctor(1, 1, 0);
-    lean_ctor_set(some, 0, lean_box(b ? 1 : 0));
+    lean_object *some = lean_alloc_ctor(1, 1, 0); lean_ctor_set(some, 0, lean_box(b ? 1 : 0));
     return lean_io_result_mk_ok(some);
 }
 static lean_obj_res mk_some_bytes_io(const uint8_t *buf, size_t len) {
     lean_object *ba = lean_alloc_sarray(1, len, len);
     if (len > 0) memcpy(lean_sarray_cptr(ba), buf, len);
-    lean_object *some = lean_alloc_ctor(1, 1, 0);
-    lean_ctor_set(some, 0, ba);
+    lean_object *some = lean_alloc_ctor(1, 1, 0); lean_ctor_set(some, 0, ba);
     return lean_io_result_mk_ok(some);
 }
 lean_obj_res rc_http_exchange(b_lean_obj_arg host_s, uint32_t port, uint8_t use_tls,

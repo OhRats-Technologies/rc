@@ -11,6 +11,8 @@ import Rc.Upgrade
 import Rc.Enrollment
 import Rc.NodeClient
 import Rc.NodeAgent
+import Rc.SysStatus
+import Rc.LogView
 import Rc.Version
 
 /-!
@@ -38,7 +40,9 @@ def helpText : String :=
   "  rc pair [--url URL]             print pairing QR + URL\n" ++
   "  rc upgrade [--check]            check or install latest release\n" ++
   "  rc update [--check]             alias for rc upgrade\n" ++
-  "  rc doctor [--state-dir DIR]     check local state directory\n" ++
+  "  rc doctor [--state-dir DIR]     full health checks (enrollment, lock, node, server, log)\n" ++
+  "  rc status                      node/enrollment/server summary\n" ++
+  "  rc logs [-n N] [--grep S]      tail the active node log\n" ++
   "  rc version | -v | --help        version or usage\n"
 
 def envNat (name : String) (fallback : Nat) : IO Nat := do
@@ -59,20 +63,6 @@ def resolveStateDir : Option String → IO String
 
 def ensureDir (dir : String) : IO Unit := do
   try IO.FS.createDirAll dir catch _ => pure ()
-
-def runDoctor (stateDir : String) : IO UInt32 := do
-  ensureDir stateDir
-  match ← Rc.RealFFI.statSnap stateDir with
-  | some st =>
-      if st.isDir then do
-        IO.println s!"doctor: ok (stateDir={stateDir})"
-        pure 0
-      else do
-        IO.eprintln s!"doctor: not a directory: {stateDir}"
-        pure 1
-  | none => do
-      IO.eprintln s!"doctor: cannot stat {stateDir}"
-      pure 1
 
 def runPair (urlOpt : Option String) : IO UInt32 :=
   Rc.NodeClient.runPairCode urlOpt
@@ -187,7 +177,11 @@ def dispatch : Rc.Cli.Command → IO UInt32
       runTui stateDir
   | .doctor stateDirOpt => do
       let stateDir ← resolveStateDir stateDirOpt
-      runDoctor stateDir
+      Rc.SysStatus.runDoctor stateDir
+  | .status => do
+      let stateDir ← resolveStateDir none
+      Rc.SysStatus.runStatus stateDir
+  | .logs n g => Rc.LogView.runLogs n g
   | .upgrade checkOnly => Rc.Upgrade.runUpgrade checkOnly
   | .login urlOpt => Rc.NodeClient.runLogin urlOpt
   | .logout => Rc.NodeClient.runLogout

@@ -76,7 +76,10 @@ def revalidatePty (e : Enrollment.Entry) (lockRef : LockRef) (ptyRef : IO.Ref (O
 
 
 /-- Outbound WebSocket frame queue owned by the single `NodeAgent.bridgeLoop`
-TLS thread, so background worker tasks never touch OpenSSL `SSL*` concurrently. -/
+TLS thread, so background worker tasks never touch OpenSSL `SSL*` concurrently.
+Frames are PREPENDED (O(1)) and reversed once in `drain` to restore FIFO
+order — the previous `· ++ [bs]` append was O(K) per enqueue, quadratic under
+bursts of concurrent MCP clients. -/
 structure TxQueue where
   frames : IO.Ref (List ByteArray)
   inFlight : IO.Ref Nat
@@ -85,10 +88,10 @@ def TxQueue.init : IO TxQueue := do
   pure ⟨← IO.mkRef [], ← IO.mkRef 0⟩
 
 def TxQueue.enqueueText (q : TxQueue) (txt : String) : IO Unit :=
-  q.frames.modify (· ++ [txt.toUTF8])
+  q.frames.modify (txt.toUTF8 :: ·)
 
 def TxQueue.drain (q : TxQueue) : IO (List ByteArray) :=
-  q.frames.modifyGet fun xs => (xs, [])
+  q.frames.modifyGet fun xs => (xs.reverse, [])
 
 def TxQueue.spawnWorker (q : TxQueue) (act : IO Unit) : IO Unit := do
   q.inFlight.modify (· + 1)

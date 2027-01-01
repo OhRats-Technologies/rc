@@ -14,6 +14,8 @@ inductive Command where
   | pair (baseUrl : Option String)
   | tui (stateDir : Option String)
   | doctor (stateDir : Option String)
+  | status
+  | logs (lines : Option Nat) (grep : Option String)
   | upgrade (checkOnly : Bool)
   | login (baseUrl : Option String)
   | logout
@@ -62,6 +64,21 @@ def parseArgs : List String → Except ParseError Command
   | ["tui", "--state-dir", dir] => .ok (.tui (some dir))
   | ["doctor"] => .ok (.doctor none)
   | ["doctor", "--state-dir", dir] => .ok (.doctor (some dir))
+  | ["status"] => .ok .status
+  | ["logs"] => .ok (.logs none none)
+  | ["logs", "-n", n] =>
+      match parseNatOpt n with
+      | some k => .ok (.logs (some k) none)
+      | none => .error (.invalidArg "lines" n)
+  | ["logs", "--grep", g] => .ok (.logs none (some g))
+  | ["logs", "-n", n, "--grep", g] =>
+      match parseNatOpt n with
+      | some k => .ok (.logs (some k) (some g))
+      | none => .error (.invalidArg "lines" n)
+  | ["logs", "--grep", g, "-n", n] =>
+      match parseNatOpt n with
+      | some k => .ok (.logs (some k) (some g))
+      | none => .error (.invalidArg "lines" n)
   | ["upgrade"] => .ok (.upgrade false)
   | ["upgrade", "--check"] => .ok (.upgrade true)
   | ["update"] => .ok (.upgrade false)
@@ -105,5 +122,10 @@ example : parseArgs ["serve", "8080", "--public"] = .ok (.serve (some 8080) true
 example : parseArgs ["pair"] = .ok (.pair none) := rfl
 example : parseArgs ["tui"] = .ok (.tui none) := rfl
 example : parseArgs ["frobnicate"] = .error (.unknownCommand "frobnicate") := rfl
+example : parseArgs ["status"] = .ok .status := rfl
+example : parseArgs ["logs"] = .ok (.logs none none) := rfl
+example : parseArgs ["logs", "-n", "100"] = .ok (.logs (some 100) none) := rfl
+example : parseArgs ["logs", "--grep", "online"] = .ok (.logs none (some "online")) := rfl
+example : parseArgs ["logs", "-n", "50", "--grep", "401"] = .ok (.logs (some 50) (some "401")) := rfl
 
 end Rc.Cli

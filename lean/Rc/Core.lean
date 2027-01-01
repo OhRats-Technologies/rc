@@ -280,4 +280,13 @@ theorem encodeTagged_tag_inj {t1 t2 : String} {f1 f2 : List ByteArray}
   have ⟨hteq, _⟩ := encodeAtom_prefix_inj ht1 ht2 hrest
   exact ByteArray.ext (Array.ext' hteq)
 
+/-- O(1) bounds-checked byte read with default.
+`ByteArray.data` converts the whole packed buffer to a boxed `Array UInt8`
+(linear copy) on EVERY access, so a per-byte `data` projection read inside an N-iteration
+loop is O(N²) — the 2027-01-01 fermac outage (2h47m 100% CPU wedge in
+`WsRelay.encodeClientFrame`). Hot loops must use this (extern
+`lean_byte_array_fget`) or `ByteArray.get!`/`uget` instead. -/
+def byteAt (bs : ByteArray) (i : Nat) (d : UInt8 := 0) : UInt8 :=
+  if h : i < bs.size then bs.get i h else d
+
 end Rc

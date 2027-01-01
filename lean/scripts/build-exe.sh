@@ -39,6 +39,8 @@ trap cleanup EXIT INT TERM
 # Axiom/proof gate (fatal): refuse to build on sorry, stray axioms,
 # native_decide, or non-allowlisted axioms in the AxiomCheck report.
 RC_SKIP_GUARD=1 sh scripts/check-axioms.sh
+sh ../scripts/check-bytearray-access.sh
+sh ../scripts/check-source-size.sh
 
 prefix=$(lean --print-prefix)
 mkdir -p .lake/build/ir .lake/build/bin

@@ -151,8 +151,8 @@ def findHdrEnd (bs : ByteArray) : Option Nat :=
   let n := bs.size
   let rec go (i : Nat) : Option Nat :=
     if i + 4 > n then none
-    else if bs.data.getD i 0 == 13 && bs.data.getD (i + 1) 0 == 10 &&
-            bs.data.getD (i + 2) 0 == 13 && bs.data.getD (i + 3) 0 == 10 then some i
+    else if byteAt bs i == 13 && byteAt bs (i + 1) == 10 &&
+            byteAt bs (i + 2) == 13 && byteAt bs (i + 3) == 10 then some i
     else go (i + 1)
     termination_by n - i
   go 0
@@ -168,7 +168,7 @@ def decodeChunked (bs : ByteArray) : ByteArray :=
   let n := bs.size
   let rec findCrLf (i : Nat) : Option Nat :=
     if i + 2 > n then none
-    else if bs.data.getD i 0 == 13 && bs.data.getD (i + 1) 0 == 10 then some i
+    else if byteAt bs i == 13 && byteAt bs (i + 1) == 10 then some i
     else findCrLf (i + 1)
     termination_by n - i
   let rec go (pos : Nat) (acc : ByteArray) (fuel : Nat) : ByteArray :=

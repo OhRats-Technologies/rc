@@ -98,10 +98,10 @@ def ctHashEq (a b : ByteArray) : Bool :=
   let ha := FFI.sha256 a
   let hb := FFI.sha256 b
   (List.range 32).foldl (fun acc i =>
-    acc ||| ((ha.data.getD i 0 ^^^ hb.data.getD i 0).toNat)) 0 == 0
+    acc ||| ((byteAt ha i ^^^ byteAt hb i).toNat)) 0 == 0
 
 def validPasskeyPubkey (pk : ByteArray) : Bool :=
-  decide (pk.size = 32) || (decide (pk.size = 65) && decide (pk.data.getD 0 0 = 0x04))
+  decide (pk.size = 32) || (decide (pk.size = 65) && decide (byteAt pk 0 == 0x04))
 
 def pruneCeremonies (now : WallMs) (cs : List (String × CeremonyState)) : List (String × CeremonyState) :=
   cs.filter fun p => match p.2 with

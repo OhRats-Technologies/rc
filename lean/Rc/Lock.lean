@@ -53,7 +53,7 @@ def hashBytes : Nat := 32
 
 /-- Valid credential pubkey: Ed25519 (32 bytes) or P-256 uncompressed point (65 bytes, `0x04` prefix). -/
 def validCredPubkey (pk : ByteArray) : Bool :=
-  pk.size = 32 || (pk.size = 65 && pk.data.getD 0 0 = 0x04)
+  pk.size = 32 || (pk.size = 65 && byteAt pk 0 == 0x04)
 
 def validSnapshot (s : Snapshot) : Bool :=
   decide (s.v = 1) && decide (0 < s.workspaceId.length) &&

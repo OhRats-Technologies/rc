@@ -18,7 +18,6 @@
  * Pipe/master fds are NEVER closed here on reap: Lean owns their lifetime
  * via fdClose -> rc_forget_fd. Because unreaped/unclosed fds stay open in
  * this process, their fd numbers cannot be reused by a later spawn. */
-#define RC_MAX_PROCS 64
 typedef struct {
     pid_t pid;
     int stdin_fd;
@@ -26,21 +25,44 @@ typedef struct {
     int stderr_fd;
     int pty_master;
 } rc_slot;
-static rc_slot rc_slots[RC_MAX_PROCS];
+static rc_slot *rc_slots = NULL;
+static int rc_max_procs = 0;
 static pthread_mutex_t rc_slot_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* Process table capacity is operator-configurable at the deployment edge
+ * (RC_MAX_PROCS env, default 256): the previously hardcoded 64 made bursts
+ * of concurrent MCP process_run calls hit spawn_failed. Sized once, lazily,
+ * under the slot mutex; calloc failure leaves rc_max_procs == 0 so every
+ * lookup misses and spawn fails closed instead of corrupting memory. */
+static void rc_slots_init(void) {
+    pthread_mutex_lock(&rc_slot_mu);
+    if (rc_slots == NULL) {
+        int n = 256;
+        const char *e = getenv("RC_MAX_PROCS");
+        if (e != NULL && *e != '\0') {
+            int v = atoi(e);
+            if (v > 0) n = v;
+        }
+        rc_slot *t = calloc((size_t)n, sizeof(rc_slot));
+        if (t != NULL) { rc_slots = t; rc_max_procs = n; }
+    }
+    pthread_mutex_unlock(&rc_slot_mu);
+}
 
 /* Reserve a free slot atomically (pid := -2) so concurrent spawns from
  * multiple uplink tasks cannot select the same slot across fork(). */
 int rc_slot_reserve(void) {
     int idx = -1;
+    rc_slots_init();
     pthread_mutex_lock(&rc_slot_mu);
-    for (int i = 0; i < RC_MAX_PROCS; i++)
+    for (int i = 0; i < rc_max_procs; i++)
         if (rc_slots[i].pid == 0) { idx = i; rc_slots[i].pid = -2; break; }
     pthread_mutex_unlock(&rc_slot_mu);
     return idx;
 }
 void rc_slot_release_reserved(int idx) {
-    if (idx < 0 || idx >= RC_MAX_PROCS) return;
+    rc_slots_init();
+    if (idx < 0 || idx >= rc_max_procs) return;
     pthread_mutex_lock(&rc_slot_mu);
     if (rc_slots[idx].pid == -2) rc_slots[idx].pid = 0;
     pthread_mutex_unlock(&rc_slot_mu);
@@ -48,20 +70,22 @@ void rc_slot_release_reserved(int idx) {
 
 static int rc_slot_find_locked(pid_t pid) {
     if (pid <= 0) return -1;
-    for (int i = 0; i < RC_MAX_PROCS; i++)
+    for (int i = 0; i < rc_max_procs; i++)
         if (rc_slots[i].pid == pid) return i;
     return -1;
 }
 int rc_slot_free_index(void) {
     int idx = -1;
+    rc_slots_init();
     pthread_mutex_lock(&rc_slot_mu);
-    for (int i = 0; i < RC_MAX_PROCS; i++)
+    for (int i = 0; i < rc_max_procs; i++)
         if (rc_slots[i].pid == 0) { idx = i; break; }
     pthread_mutex_unlock(&rc_slot_mu);
     return idx;
 }
 void rc_slot_assign(int idx, int pid, int inFd, int outFd, int errFd, int ptyFd) {
-    if (idx < 0 || idx >= RC_MAX_PROCS) return;
+    rc_slots_init();
+    if (idx < 0 || idx >= rc_max_procs) return;
     pthread_mutex_lock(&rc_slot_mu);
     rc_slots[idx].pid = (pid_t)pid;
     rc_slots[idx].stdin_fd = inFd;
@@ -71,6 +95,7 @@ void rc_slot_assign(int idx, int pid, int inFd, int outFd, int errFd, int ptyFd)
     pthread_mutex_unlock(&rc_slot_mu);
 }
 int rc_slot_fd_get(int pid, int kind) {
+    rc_slots_init();
     pthread_mutex_lock(&rc_slot_mu);
     int idx = rc_slot_find_locked((pid_t)pid);
     int fd = -1;
@@ -87,6 +112,7 @@ int rc_slot_fd_get(int pid, int kind) {
     return fd;
 }
 static void rc_mark_reaped(pid_t pid) {
+    rc_slots_init();
     pthread_mutex_lock(&rc_slot_mu);
     int idx = rc_slot_find_locked(pid);
     if (idx >= 0) rc_slots[idx].pid = 0; /* fds stay open for Lean */
@@ -94,8 +120,9 @@ static void rc_mark_reaped(pid_t pid) {
 }
 void rc_forget_fd(int fd) {
     if (fd < 0) return;
+    rc_slots_init();
     pthread_mutex_lock(&rc_slot_mu);
-    for (int i = 0; i < RC_MAX_PROCS; i++) {
+    for (int i = 0; i < rc_max_procs; i++) {
         if (rc_slots[i].stdin_fd == fd) rc_slots[i].stdin_fd = -1;
         if (rc_slots[i].stdout_fd == fd) rc_slots[i].stdout_fd = -1;
         if (rc_slots[i].stderr_fd == fd) rc_slots[i].stderr_fd = -1;

@@ -1,4 +1,5 @@
 import Rc.RealFFI
+import Rc.Core
 
 /-! # Rc.LiveImage: Confined image-file viewing for MCP `image_view`
 Rejects absolute/`..`/empty segments and any symlink segment (including the
@@ -6,10 +7,10 @@ base dir itself) before reading; size-capped by the caller. -/
 namespace Rc.LiveImage
 
 def sniffMime (bs : ByteArray) : String :=
-  if bs.size ≥ 4 && bs.data.getD 0 0 == 0x89 && bs.data.getD 1 0 == 0x50 && bs.data.getD 2 0 == 0x4e && bs.data.getD 3 0 == 0x47 then "image/png"
-  else if bs.size ≥ 3 && bs.data.getD 0 0 == 0xff && bs.data.getD 1 0 == 0xd8 && bs.data.getD 2 0 == 0xff then "image/jpeg"
-  else if bs.size ≥ 4 && bs.data.getD 0 0 == 0x47 && bs.data.getD 1 0 == 0x49 && bs.data.getD 2 0 == 0x46 && bs.data.getD 3 0 == 0x38 then "image/gif"
-  else if bs.size ≥ 12 && bs.data.getD 0 0 == 0x52 && bs.data.getD 1 0 == 0x49 && bs.data.getD 8 0 == 0x57 && bs.data.getD 9 0 == 0x45 then "image/webp"
+  if bs.size ≥ 4 && byteAt bs 0 == 0x89 && byteAt bs 1 == 0x50 && byteAt bs 2 == 0x4e && byteAt bs 3 == 0x47 then "image/png"
+  else if bs.size ≥ 3 && byteAt bs 0 == 0xff && byteAt bs 1 == 0xd8 && byteAt bs 2 == 0xff then "image/jpeg"
+  else if bs.size ≥ 4 && byteAt bs 0 == 0x47 && byteAt bs 1 == 0x49 && byteAt bs 2 == 0x46 && byteAt bs 3 == 0x38 then "image/gif"
+  else if bs.size ≥ 12 && byteAt bs 0 == 0x52 && byteAt bs 1 == 0x49 && byteAt bs 8 == 0x57 && byteAt bs 9 == 0x45 then "image/webp"
   else "application/octet-stream"
 
 partial def anySymlinkSeg (cur : String) : List String → IO Bool

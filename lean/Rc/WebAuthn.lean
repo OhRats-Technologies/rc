@@ -89,7 +89,7 @@ inductive Cbor where
 
 def readUintBE (bs : ByteArray) (off len : Nat) : Option Nat :=
   if off + len ≤ bs.size then
-    some ((List.range len).foldl (fun acc i => acc * 256 + (bs.data.getD (off + i) 0).toNat) 0)
+    some ((List.range len).foldl (fun acc i => acc * 256 + (byteAt bs (off + i)).toNat) 0)
   else none
 
 def readArg (bs : ByteArray) (off : Nat) (ai : Nat) : Option (Nat × Nat) :=
@@ -105,7 +105,7 @@ def decCbor : Nat → ByteArray → Nat → Option (Cbor × Nat)
   | fuel + 1, bs, off =>
       if off ≥ bs.size then none
       else
-        let hdr := (bs.data.getD off 0).toNat
+        let hdr := (byteAt bs off).toNat
         let major := hdr / 32
         let ai := hdr % 32
         match readArg bs (off + 1) ai with
@@ -216,7 +216,7 @@ def authDataCheck (exp : Expect) (forReg : Bool) (authData : ByteArray) : Option
   if authData.size < 37 then none
   else if authData.extract 0 32 != FFI.sha256 exp.rpId.toUTF8 then none
   else
-    let flags := (authData.data.getD 32 0).toNat
+    let flags := (byteAt authData 32).toNat
     if !flagsValid forReg flags then none
     else readUintBE authData 33 4
 
@@ -229,7 +229,7 @@ def verifyAssertionFull (exp : Expect) (pubkey challenge authData clientDataJson
     | none => false
     | some _ =>
         let signed := authData ++ FFI.sha256 clientDataJson
-        if pubkey.size = 65 && pubkey.data.getD 0 0 = 0x04 then
+        if pubkey.size = 65 && byteAt pubkey 0 == 0x04 then
           FFI.ecdsaP256Verify pubkey (FFI.sha256 signed) sig
         else if pubkey.size = 32 then FFI.ed25519Verify pubkey signed sig
         else false

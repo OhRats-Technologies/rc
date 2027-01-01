@@ -28,7 +28,7 @@ structure Hub where
   sseClients : IO.Ref (List (String × UInt32))
   nodeConns : IO.Ref (List NodeConn)
   termClients : IO.Ref (List (String × String × UInt32))
-  rpcWaiters : IO.Ref (List (String × IO.Ref (Option String)))
+  rpcWaiters : IO.Ref (List (String × String × IO.Promise (Option String)))
 
 def Hub.init : IO Hub := do
   pure ⟨← IO.mkRef [], ← IO.mkRef [], ← IO.mkRef [], ← IO.mkRef []⟩
@@ -80,8 +80,8 @@ def tryDeliverRpc (hub : Hub) (payload : ByteArray) : IO Bool := do
           let ws ← hub.rpcWaiters.get
           match ws.find? fun p => p.1 == rid with
           | none => pure false
-          | some (_, ref) =>
-              ref.set (some ((String.fromUTF8? payload).getD ""))
+          | some (_, _, promise) =>
+              IO.Promise.resolve (some ((String.fromUTF8? payload).getD "")) promise
               pure true
 
 partial def dispatchNodeFrames (hub : Hub) (devId : String) (fd : UInt32) (bs : ByteArray) : IO (Bool × ByteArray) := do
@@ -131,9 +131,6 @@ def onlineIds (hub : Hub) : IO (List String) := do
 def nodeConnected (hub : Hub) (devId : String) : IO Bool := do
   pure ((← hub.nodeConns.get).any fun c => c.deviceId == devId)
 
-def nodeFdActive (hub : Hub) (devId : String) (fd : UInt32) : IO Bool := do
-  pure ((← hub.nodeConns.get).any fun c => c.deviceId == devId && c.fd == fd)
-
 def handleNodeConnect (hub : Hub) (devId : String) (fd : UInt32)
     (onEvent : String → String → IO Unit) (initFrames : List String := []) : IO Bool := do
   let wmu ← Std.Mutex.new ()
@@ -151,6 +148,10 @@ def handleNodeConnect (hub : Hub) (devId : String) (fd : UInt32)
       (still, xs.filter fun c => c.fd != fd)
     if wasActive then
       onEvent "device.offline" (Json.stringify (.obj [("deviceId", .str devId)]))
+    -- Fail fast: resolve every pending RPC waiter for this device so
+    -- callNodeRequest returns none instead of waiting out the full timeout.
+    for w in ← hub.rpcWaiters.get do
+      if w.2.1 == devId then IO.Promise.resolve none w.2.2
   pure true
 
 partial def dispatchTermFrames (hub : Hub) (fd nodeFd : UInt32) (bs : ByteArray) : IO (Bool × ByteArray) := do
@@ -209,22 +210,18 @@ and await the raw response text correlated by `reqId`, via generic RPC.
 Fails fast if the Node disconnects while waiting. -/
 def callNodeRequest (hub : Hub) (node : TerminalGate.ConnectedNode) (reqId : String)
     (frameJson : String) (timeoutMs : Nat := 15000) : IO (Option String) := do
-  let resRef ← IO.mkRef (none : Option String)
-  hub.rpcWaiters.modify ((reqId, resRef) :: ·)
+  let promise ← IO.Promise.new (α := Option String)
+  hub.rpcWaiters.modify ((reqId, node.deviceId, promise) :: ·)
   let ok ← sendNodeText hub node.nodeFd frameJson
   if !ok then
     hub.rpcWaiters.modify (·.filter fun p => p.1 != reqId)
     return none
-  let steps := max 1 (timeoutMs / 25)
-  let rec wait (n : Nat) : IO (Option String) := do
-    match ← resRef.get with
-    | some r => pure (some r)
-    | none =>
-        if !(← nodeFdActive hub node.deviceId node.nodeFd) then pure none
-        else match n with
-        | 0 => pure none
-        | k + 1 => IO.sleep 25; wait k
-  let out ← wait steps
+  -- Timeout resolves none (first resolve wins, so a late delivery is a no-op);
+  -- disconnect resolves none from handleNodeConnect's finally.
+  let _ ← IO.asTask do
+    IO.sleep timeoutMs.toUInt32
+    if !(← promise.isResolved) then IO.Promise.resolve none promise
+  let out := (promise.resultD none).get -- Task.get blocks this thread until resolved
   hub.rpcWaiters.modify (·.filter fun p => p.1 != reqId)
   pure out
 
